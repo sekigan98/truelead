@@ -7,23 +7,24 @@
   <title>Backoffice — TrueLead</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500;600&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="css/styles.css" />
+  <link rel="stylesheet" href="css/dashboard-v3.css" />
   <link rel="icon" type="image/png" href="assets/logo.png" />
 </head>
-<body>
+<body class="dashboard-v3 admin-dashboard-v3">
   <div class="app-shell dashboard-shell admin-shell">
     <aside class="sidebar glow app-sidebar">
-      <a class="brand" href="/">
+      <a class="brand dashboard-brand" href="/" aria-label="Ir al sitio de TrueLead">
         <img src="assets/logo.png" alt="TrueLead" />
-        <span>TRUELEAD</span>
+        <span class="dashboard-brand-copy"><strong>TRUELEAD</strong><small>Backoffice interno</small></span>
       </a>
-      <nav class="side-nav">
-        <button data-admin-tab="overview" class="active">Resumen</button>
-        <button data-admin-tab="agencies">Agencias</button>
-        <button data-admin-tab="payments">Pagos</button>
-        <button data-admin-tab="plans">Planes y precios</button>
-        <a href="/panel">Panel agencia</a>
+      <nav class="side-nav" aria-label="Navegación de administración">
+        <button data-admin-tab="overview" class="active"><span class="nav-ico">⌁</span><span>Resumen</span></button>
+        <button data-admin-tab="agencies"><span class="nav-ico">◎</span><span>Agencias</span></button>
+        <button data-admin-tab="payments"><span class="nav-ico">$</span><span>Pagos</span></button>
+        <button data-admin-tab="plans"><span class="nav-ico">▦</span><span>Planes y precios</span></button>
+        <a href="/panel"><span class="nav-ico">↗</span><span>Panel agencia</span></a>
       </nav>
       <div class="sidebar-bottom">
         <div class="soft" style="padding:16px">
@@ -129,6 +130,80 @@
       </section>
 
     </main>
+  </div>
+
+  <div class="modal-backdrop" data-admin-modal="plan">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="admin-plan-modal-title">
+      <div class="modal-heading admin-modal-heading">
+        <div>
+          <span class="modal-eyebrow">Cuenta comercial</span>
+          <h2 id="admin-plan-modal-title">Cambiar plan</h2>
+        </div>
+        <button type="button" class="modal-close" data-close-admin-modal aria-label="Cerrar modal">×</button>
+      </div>
+      <form class="form admin-modal-form" data-admin-plan-form>
+        <input type="hidden" name="agencyId" />
+        <div class="notice subtle" data-admin-plan-agency>Seleccioná el plan y el nuevo vencimiento.</div>
+        <label>
+          <span>Plan de la agencia</span>
+          <select name="plan" required>
+            <option value="free">Free</option>
+            <option value="starter">Starter</option>
+            <option value="pro">Pro</option>
+            <option value="agency">Agency</option>
+            <option value="enterprise">Enterprise</option>
+          </select>
+        </label>
+        <label><span>Vencimiento</span><input type="date" name="expiresAt" required /></label>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" data-close-admin-modal>Cancelar</button>
+          <button type="submit" class="btn btn-primary">Guardar plan</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" data-admin-modal="payment">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="admin-payment-modal-title">
+      <div class="modal-heading admin-modal-heading">
+        <div>
+          <span class="modal-eyebrow">Registro manual</span>
+          <h2 id="admin-payment-modal-title">Cargar pago</h2>
+        </div>
+        <button type="button" class="modal-close" data-close-admin-modal aria-label="Cerrar modal">×</button>
+      </div>
+      <form class="form admin-modal-form" data-admin-payment-form>
+        <input type="hidden" name="agencyId" />
+        <div class="notice subtle" data-admin-payment-agency>El pago quedará pendiente hasta su validación.</div>
+        <div class="form-grid two-cols">
+          <label><span>Monto</span><input type="number" name="amount" min="0" step="0.01" value="49000" required /></label>
+          <label>
+            <span>Moneda</span>
+            <select name="currency"><option value="ARS">ARS</option><option value="USD">USD</option></select>
+          </label>
+        </div>
+        <div class="form-grid two-cols">
+          <label>
+            <span>Plan</span>
+            <select name="plan" required>
+              <option value="starter">Starter</option>
+              <option value="pro" selected>Pro</option>
+              <option value="agency">Agency</option>
+              <option value="enterprise">Enterprise</option>
+            </select>
+          </label>
+          <label>
+            <span>Método</span>
+            <select name="method"><option value="manual">Manual</option><option value="transfer">Transferencia</option><option value="cash">Efectivo</option></select>
+          </label>
+        </div>
+        <label><span>Notas internas</span><textarea name="notes" rows="3">Pago cargado desde backoffice.</textarea></label>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" data-close-admin-modal>Cancelar</button>
+          <button type="submit" class="btn btn-primary">Registrar pago</button>
+        </div>
+      </form>
+    </div>
   </div>
 
   <script src="js/api.js"></script>

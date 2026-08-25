@@ -1,4 +1,4 @@
-# TrueLead 2.2.0
+# TrueLead 2.3.0
 
 TrueLead mide el tramo que suele quedar invisible entre un clic que abre WhatsApp y una conversación que realmente comenzó. Está pensado para agencias que necesitan separar intención, chat confirmado y venta validada, y devolver esas señales a Meta Conversions API (CAPI).
 
@@ -34,7 +34,8 @@ Referencias oficiales: [Conversions API for Business Messaging](https://develope
 
 - Landing pública editorial, responsive y con demostración interactiva del recorrido intención → conversación → venta.
 - Registro con verificación de email y sesión mediante cookie `HttpOnly`.
-- Panel de agencia y backoffice administrador separados.
+- Panel de agencia y backoffice administrador separados, con un sistema visual operativo compartido y responsive.
+- Backoffice con formularios propios para cambios de plan y carga de pagos, sin prompts del navegador.
 - Clientes, proyectos, límites por plan y vencimiento efectivo.
 - Formulario de proyectos compacto, responsive y con acciones siempre visibles.
 - Varios WhatsApps por cliente y proyectos asociados a una sesión.

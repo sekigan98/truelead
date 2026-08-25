@@ -13,6 +13,28 @@ document.querySelector('[data-logout]')?.addEventListener('click', async () => {
 
 let adminState = { overview: null, agencies: [], pricing: null };
 
+function openAdminModal(name) {
+  document.querySelector(`[data-admin-modal="${name}"]`)?.classList.add('open');
+}
+
+function closeAdminModals() {
+  document.querySelectorAll('[data-admin-modal]').forEach(modal => modal.classList.remove('open'));
+}
+
+function dateInputValue(value, fallbackDays = 30) {
+  const parsed = value ? new Date(value) : new Date(Date.now() + fallbackDays * 86400000);
+  const safeDate = Number.isNaN(parsed.getTime()) ? new Date(Date.now() + fallbackDays * 86400000) : parsed;
+  return safeDate.toISOString().slice(0, 10);
+}
+
+document.querySelectorAll('[data-close-admin-modal]').forEach(button => button.addEventListener('click', closeAdminModals));
+document.querySelectorAll('[data-admin-modal]').forEach(modal => modal.addEventListener('click', event => {
+  if (event.target === modal) closeAdminModals();
+}));
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape') closeAdminModals();
+});
+
 function escapeHtml(value = '') {
   return String(value ?? '')
     .replaceAll('&', '&amp;')
@@ -160,12 +182,23 @@ async function updateAgencyStatus(id, status) {
   }
 }
 
-async function changePlan(agencyId) {
+function changePlan(agencyId) {
   const agency = adminState.agencies.find(a => a.id === agencyId);
-  const planOptions = (adminState.pricing?.plans || []).map(p => p.id).join(', ');
-  const plan = prompt(`Nuevo plan (${planOptions}):`, agency?.plan || 'pro');
-  if (!plan) return;
-  const expiresAt = prompt('Vencimiento ISO o fecha YYYY-MM-DD:', agency?.expiresAt || new Date(Date.now() + 30 * 86400000).toISOString());
+  const form = document.querySelector('[data-admin-plan-form]');
+  if (!agency || !form) return;
+  form.elements.agencyId.value = agency.id;
+  form.elements.plan.value = agency.plan || 'pro';
+  form.elements.expiresAt.value = dateInputValue(agency.expiresAt);
+  document.querySelector('[data-admin-plan-agency]').textContent = `${agency.name} · plan actual: ${agency.plan || 'sin plan'}`;
+  openAdminModal('plan');
+}
+
+async function saveAgencyPlan(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const agencyId = form.elements.agencyId.value;
+  const plan = form.elements.plan.value;
+  const expiresAt = new Date(`${form.elements.expiresAt.value}T23:59:59`).toISOString();
   try {
     await TrueLeadAPI.patch(`/api/admin/agencies/${agencyId}/plan`, {
       plan,
@@ -174,6 +207,7 @@ async function changePlan(agencyId) {
       activate: true
     });
     TLUtils.showMessage(messageBox, `Plan actualizado a ${plan}.`, 'success');
+    closeAdminModals();
     await loadAdmin();
   } catch (error) {
     TLUtils.showMessage(messageBox, error.message, 'error');
@@ -201,20 +235,31 @@ async function clearAgencyHistory(agencyId) {
   }
 }
 
-async function createPayment(agencyId) {
-  const amount = prompt('Monto del pago:', '49000');
-  if (amount === null) return;
-  const plan = prompt('Plan:', 'pro') || 'pro';
+function createPayment(agencyId) {
+  const agency = adminState.agencies.find(a => a.id === agencyId);
+  const form = document.querySelector('[data-admin-payment-form]');
+  if (!agency || !form) return;
+  form.elements.agencyId.value = agency.id;
+  if (['starter', 'pro', 'agency', 'enterprise'].includes(agency.plan)) form.elements.plan.value = agency.plan;
+  document.querySelector('[data-admin-payment-agency]').textContent = `${agency.name} · el pago quedará pendiente hasta validarlo.`;
+  openAdminModal('payment');
+}
+
+async function savePayment(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const agencyId = form.elements.agencyId.value;
   try {
     await TrueLeadAPI.post(`/api/admin/agencies/${agencyId}/payments`, {
-      amount: Number(amount || 0),
-      currency: 'ARS',
-      plan,
+      amount: Number(form.elements.amount.value || 0),
+      currency: form.elements.currency.value,
+      plan: form.elements.plan.value,
       status: 'pending',
-      method: 'manual',
-      notes: 'Pago cargado desde backoffice.'
+      method: form.elements.method.value,
+      notes: form.elements.notes.value.trim() || 'Pago cargado desde backoffice.'
     });
     TLUtils.showMessage(messageBox, 'Pago cargado correctamente.', 'success');
+    closeAdminModals();
     await loadAdmin();
   } catch (error) {
     TLUtils.showMessage(messageBox, error.message, 'error');
@@ -232,5 +277,7 @@ async function validatePayment(paymentId, status) {
 }
 
 document.querySelectorAll('[data-reload-admin]').forEach(btn => btn.addEventListener('click', loadAdmin));
+document.querySelector('[data-admin-plan-form]')?.addEventListener('submit', saveAgencyPlan);
+document.querySelector('[data-admin-payment-form]')?.addEventListener('submit', savePayment);
 
 loadAdmin();

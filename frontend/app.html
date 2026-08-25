@@ -7,19 +7,20 @@
   <title>Panel Agencia — TrueLead</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500;600&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="css/styles.css" />
+  <link rel="stylesheet" href="css/dashboard-v3.css" />
   <link rel="icon" type="image/png" href="assets/logo.png" />
 </head>
-<body>
+<body class="dashboard-v3 agency-dashboard-v3">
   <div class="app-shell dashboard-shell">
     <aside class="sidebar glow app-sidebar">
-      <a class="brand" href="/">
+      <a class="brand dashboard-brand" href="/" aria-label="Ir al sitio de TrueLead">
         <img src="assets/logo.png" alt="TrueLead" />
-        <span>TRUELEAD</span>
+        <span class="dashboard-brand-copy"><strong>TRUELEAD</strong><small>Panel de agencia</small></span>
       </a>
 
-      <nav class="side-nav">
+      <nav class="side-nav" aria-label="Navegación de agencia">
         <button data-tab="overview" class="active"><span class="nav-ico">⌁</span><span>Resumen</span></button>
         <button data-tab="clients"><span class="nav-ico">◎</span><span>Clientes</span></button>
         <button data-tab="projects"><span class="nav-ico">▦</span><span>Proyectos</span></button>
