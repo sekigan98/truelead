@@ -24,10 +24,8 @@ services:
         sync: false
       - key: ADMIN_PASSWORD
         sync: false
-      - key: WHATSAPP_WEBHOOK_SECRET
-        sync: false
       - key: DATA_ENCRYPTION_KEY
-        sync: false
+        generateValue: true
       - key: DATABASE_URL
         sync: false
       - key: DATABASE_SSL

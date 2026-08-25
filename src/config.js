@@ -24,8 +24,14 @@ export function validateRuntimeConfig() {
 
   assertStrong('JWT_SECRET', process.env.JWT_SECRET, 32);
   assertStrong('ADMIN_PASSWORD', process.env.ADMIN_PASSWORD, 12);
-  assertStrong('WHATSAPP_WEBHOOK_SECRET', process.env.WHATSAPP_WEBHOOK_SECRET, 24);
   assertStrong('DATA_ENCRYPTION_KEY', process.env.DATA_ENCRYPTION_KEY, 32);
+
+  // El webhook genérico es una integración opcional. Si no se configura, su
+  // ruta responde 503 y el resto de TrueLead puede iniciar normalmente.
+  // Si sí se configura, no aceptamos secretos débiles en producción.
+  if (String(process.env.WHATSAPP_WEBHOOK_SECRET || '').trim()) {
+    assertStrong('WHATSAPP_WEBHOOK_SECRET', process.env.WHATSAPP_WEBHOOK_SECRET, 24);
+  }
 
   const cloudWebhookValues = [process.env.META_APP_SECRET, process.env.META_WHATSAPP_VERIFY_TOKEN];
   if (cloudWebhookValues.some(Boolean)) {

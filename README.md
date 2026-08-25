@@ -1,4 +1,4 @@
-# TrueLead 2.0
+# TrueLead 2.0.1
 
 TrueLead mide el tramo que suele quedar invisible entre un clic que abre WhatsApp y una conversación que realmente comenzó. Está pensado para agencias que necesitan separar intención, chat confirmado y venta validada, y devolver esas señales a Meta Conversions API (CAPI).
 
@@ -123,7 +123,6 @@ CORS_ORIGIN=https://app.truelead.com.ar,https://truelead.com.ar,https://www.true
 ADMIN_EMAIL=tu-email
 ADMIN_PASSWORD=secreto-aleatorio-largo
 JWT_SECRET=secreto-aleatorio-de-32-caracteres-o-mas
-WHATSAPP_WEBHOOK_SECRET=secreto-aleatorio-de-24-caracteres-o-mas
 DATA_ENCRYPTION_KEY=clave-estable-de-32-caracteres-o-mas
 
 DATABASE_URL=postgresql://...
@@ -135,6 +134,12 @@ WHATSAPP_ALLOW_DEMO_CONNECT=false
 META_API_VERSION=v26.0
 META_QUEUE_MAX_ATTEMPTS=6
 ```
+
+`WHATSAPP_WEBHOOK_SECRET` es opcional y solo protege el webhook genérico
+`POST /api/webhooks/whatsapp/message`. Si no se configura, esa ruta queda
+deshabilitada con `503`; el panel, Baileys y el webhook oficial de Meta siguen
+funcionando. Si se usa un conector externo, configurarla con al menos 24
+caracteres y enviar el mismo valor en `x-truelead-secret`.
 
 Podés generar secretos con, por ejemplo, `openssl rand -base64 48`. Guardá `DATA_ENCRYPTION_KEY` en un gestor de secretos y en un backup seguro: cambiarla sin migrar los datos vuelve ilegibles los tokens existentes.
 
@@ -151,7 +156,12 @@ MAIL_FROM=trueleadsite@gmail.com
 
 ## Render
 
-`render.yaml` crea un servicio web con disco persistente. Antes del primer deploy de esta versión hay que cargar todos los valores marcados `sync: false`; el servidor se detiene deliberadamente si faltan secretos críticos.
+`render.yaml` crea un servicio web con disco persistente y genera automáticamente
+`JWT_SECRET` y `DATA_ENCRYPTION_KEY` al crear o sincronizar el Blueprint. Hay que
+completar `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `APP_URL` y `CORS_ORIGIN`; PostgreSQL,
+SMTP y Meta Cloud API pueden quedar vacíos si todavía no se usan. En un servicio
+de Render creado manualmente, `DATA_ENCRYPTION_KEY` se agrega una sola vez desde
+Environment con un valor aleatorio de al menos 32 caracteres.
 
 `ADMIN_PASSWORD` es autoritativa: al arrancar, TrueLead actualiza el hash de la cuenta que coincide con `ADMIN_EMAIL`. Esto también reemplaza de forma segura una contraseña administradora heredada del MVP.
 

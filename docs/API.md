@@ -72,6 +72,10 @@ Header obligatorio:
 x-truelead-secret: WHATSAPP_WEBHOOK_SECRET
 ```
 
+Esta integración es opcional. Si `WHATSAPP_WEBHOOK_SECRET` no está configurado,
+el endpoint responde `503 Webhook no configurado` y no procesa mensajes. Esto no
+afecta al conector QR/Baileys ni al webhook oficial de WhatsApp Cloud API.
+
 ```json
 {
   "agencyId": "agencia_id",
