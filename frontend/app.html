@@ -23,6 +23,7 @@
         <button data-tab="overview" class="active"><span class="nav-ico">⌁</span><span>Resumen</span></button>
         <button data-tab="clients"><span class="nav-ico">◎</span><span>Clientes</span></button>
         <button data-tab="projects"><span class="nav-ico">▦</span><span>Proyectos</span></button>
+        <button data-tab="landing-builder"><span class="nav-ico">✦</span><span>Crear landing</span></button>
         <button data-tab="leads"><span class="nav-ico">↗</span><span>Leads</span></button>
         <button data-tab="meta"><span class="nav-ico">M</span><span>Meta CAPI</span></button>
         <button data-tab="purchases"><span class="nav-ico">◇</span><span>Comprobantes</span></button>
@@ -184,6 +185,171 @@
             <p class="muted">Creá un proyecto, cargá sus dominios autorizados y copiá el snippet que aparece en su tarjeta.</p>
             <div class="notice">
               El botón de la landing debe tener <strong>data-truelead-whatsapp</strong>. El SDK solo funciona desde los dominios autorizados en el proyecto.
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <section data-panel="landing-builder" class="hidden panel-section">
+        <div class="panel builder-intro">
+          <div>
+            <span class="badge">Constructor visual</span>
+            <h2>Creá una landing lista para publicar</h2>
+            <p class="muted">Elegí el proyecto, personalizá el contenido y descargá un ZIP compatible con GitHub, Netlify, Vercel y GitHub Pages.</p>
+          </div>
+          <div class="builder-flow" aria-label="Flujo de publicación">
+            <span><strong>1</strong> Diseñá</span>
+            <span><strong>2</strong> Descargá</span>
+            <span><strong>3</strong> Publicá</span>
+          </div>
+        </div>
+
+        <div class="landing-builder-grid" data-landing-builder>
+          <form class="panel form landing-builder-form" data-landing-builder-form>
+            <div class="panel-head builder-form-head">
+              <div>
+                <h2>Contenido y diseño</h2>
+                <p class="panel-subtitle">El WhatsApp no se escribe en el código: se toma siempre del proyecto TrueLead.</p>
+              </div>
+              <span class="status pending" data-builder-save-state>Sin cambios</span>
+            </div>
+
+            <div class="notice hidden" data-builder-gate></div>
+
+            <label>
+              <span>Proyecto TrueLead</span>
+              <select name="projectId" data-builder-project required></select>
+            </label>
+
+            <div class="builder-project-facts">
+              <div><small>WhatsApp vinculado</small><strong data-builder-whatsapp>—</strong></div>
+              <div><small>Project Public ID</small><strong data-builder-public-id>—</strong></div>
+              <div><small>Dominios autorizados</small><strong data-builder-domains>—</strong></div>
+            </div>
+
+            <div class="form-grid two-cols">
+              <label>
+                <span>Estilo visual</span>
+                <select name="theme" data-builder-theme>
+                  <option value="midnight">Midnight — tecnológico</option>
+                  <option value="ocean">Ocean — fresco</option>
+                  <option value="ember">Ember — promocional</option>
+                  <option value="light">Light — claro</option>
+                </select>
+              </label>
+              <label>
+                <span>Composición</span>
+                <select name="layout">
+                  <option value="split">Imagen y texto</option>
+                  <option value="centered">Centrada</option>
+                  <option value="editorial">Editorial</option>
+                </select>
+              </label>
+            </div>
+
+            <details open>
+              <summary>Identidad y portada</summary>
+              <div class="details-body form">
+                <div class="form-grid two-cols">
+                  <label><span>Nombre de la marca</span><input name="brandName" maxlength="80" required placeholder="Mi negocio" /></label>
+                  <label><span>Título del navegador</span><input name="pageTitle" maxlength="120" required placeholder="Mi negocio | WhatsApp" /></label>
+                </div>
+                <label><span>Descripción para buscadores</span><textarea name="metaDescription" rows="2" maxlength="240"></textarea></label>
+                <label><span>Etiqueta superior</span><input name="badge" maxlength="100" placeholder="Atención directa por WhatsApp" /></label>
+                <label><span>Título principal</span><textarea name="headline" rows="2" maxlength="180" required></textarea></label>
+                <label><span>Copy principal</span><textarea name="description" rows="4" maxlength="500" required></textarea></label>
+                <div class="form-grid two-cols">
+                  <label><span>Texto del botón</span><input name="ctaLabel" maxlength="80" required /></label>
+                  <label><span>Texto del pie</span><input name="footerText" maxlength="120" /></label>
+                </div>
+                <label><span>Mensaje de WhatsApp</span><textarea name="whatsappMessage" rows="3" maxlength="700" required></textarea></label>
+                <div class="notice subtle">Conservá <strong>{{code}}</strong>. TrueLead lo reemplaza por un código único y deriva el mensaje al WhatsApp vinculado al proyecto.</div>
+              </div>
+            </details>
+
+            <details>
+              <summary>Imágenes</summary>
+              <div class="details-body">
+                <div class="builder-upload-grid">
+                  <label class="upload-card"><span>Favicon</span><input type="file" accept="image/png,image/jpeg,image/webp,image/x-icon,image/vnd.microsoft.icon" data-landing-asset="favicon" /><small data-asset-status="favicon">PNG, WEBP o ICO</small><button type="button" class="mini-link hidden" data-remove-landing-asset="favicon">Quitar</button></label>
+                  <label class="upload-card"><span>Logo</span><input type="file" accept="image/png,image/jpeg,image/webp" data-landing-asset="logo" /><small data-asset-status="logo">Fondo transparente recomendado</small><button type="button" class="mini-link hidden" data-remove-landing-asset="logo">Quitar</button></label>
+                  <label class="upload-card"><span>Imagen principal</span><input type="file" accept="image/png,image/jpeg,image/webp" data-landing-asset="hero" /><small data-asset-status="hero">Horizontal o vertical</small><button type="button" class="mini-link hidden" data-remove-landing-asset="hero">Quitar</button></label>
+                  <label class="upload-card"><span>Foto adicional 1</span><input type="file" accept="image/png,image/jpeg,image/webp" data-landing-asset="gallery1" /><small data-asset-status="gallery1">Opcional</small><button type="button" class="mini-link hidden" data-remove-landing-asset="gallery1">Quitar</button></label>
+                  <label class="upload-card"><span>Foto adicional 2</span><input type="file" accept="image/png,image/jpeg,image/webp" data-landing-asset="gallery2" /><small data-asset-status="gallery2">Opcional</small><button type="button" class="mini-link hidden" data-remove-landing-asset="gallery2">Quitar</button></label>
+                  <label class="upload-card"><span>Foto adicional 3</span><input type="file" accept="image/png,image/jpeg,image/webp" data-landing-asset="gallery3" /><small data-asset-status="gallery3">Opcional</small><button type="button" class="mini-link hidden" data-remove-landing-asset="gallery3">Quitar</button></label>
+                </div>
+                <p class="muted builder-local-note">Las imágenes se optimizan y quedan guardadas localmente en este navegador; no inflan la base de datos de TrueLead.</p>
+              </div>
+            </details>
+
+            <details>
+              <summary>Beneficios y cierre</summary>
+              <div class="details-body form">
+                <label><span>Título de beneficios</span><input name="sectionTitle" maxlength="150" /></label>
+                <label><span>Introducción de beneficios</span><textarea name="sectionCopy" rows="3" maxlength="400"></textarea></label>
+                <div class="builder-benefits">
+                  <fieldset>
+                    <legend>Beneficio 1</legend>
+                    <div class="form-grid icon-copy"><input name="feature1Icon" maxlength="8" aria-label="Ícono del beneficio 1" /><input name="feature1Title" maxlength="80" placeholder="Título" /></div>
+                    <textarea name="feature1Copy" rows="2" maxlength="240" placeholder="Descripción"></textarea>
+                  </fieldset>
+                  <fieldset>
+                    <legend>Beneficio 2</legend>
+                    <div class="form-grid icon-copy"><input name="feature2Icon" maxlength="8" aria-label="Ícono del beneficio 2" /><input name="feature2Title" maxlength="80" placeholder="Título" /></div>
+                    <textarea name="feature2Copy" rows="2" maxlength="240" placeholder="Descripción"></textarea>
+                  </fieldset>
+                  <fieldset>
+                    <legend>Beneficio 3</legend>
+                    <div class="form-grid icon-copy"><input name="feature3Icon" maxlength="8" aria-label="Ícono del beneficio 3" /><input name="feature3Title" maxlength="80" placeholder="Título" /></div>
+                    <textarea name="feature3Copy" rows="2" maxlength="240" placeholder="Descripción"></textarea>
+                  </fieldset>
+                </div>
+                <label><span>Título final</span><input name="finalTitle" maxlength="150" /></label>
+                <label><span>Copy final</span><textarea name="finalCopy" rows="2" maxlength="300"></textarea></label>
+                <label><span>Aviso legal opcional</span><textarea name="legalNotice" rows="3" maxlength="500" placeholder="Términos de la promoción, +18, restricciones o datos legales."></textarea></label>
+              </div>
+            </details>
+
+            <details>
+              <summary>Colores, dominio y analítica</summary>
+              <div class="details-body form">
+                <div class="builder-color-grid">
+                  <label><span>Fondo</span><input type="color" name="background" /></label>
+                  <label><span>Tarjetas</span><input type="color" name="surface" /></label>
+                  <label><span>Color principal</span><input type="color" name="accent" /></label>
+                  <label><span>Color secundario</span><input type="color" name="accentSecondary" /></label>
+                  <label><span>Texto</span><input type="color" name="text" /></label>
+                  <label><span>Texto suave</span><input type="color" name="muted" /></label>
+                </div>
+                <label><span>URL publicada o prevista</span><input name="publishedOrigin" type="url" placeholder="https://mi-marca.vercel.app" /></label>
+                <div class="notice subtle">Si la completás, TrueLead agrega automáticamente ese origen a los dominios autorizados del proyecto. Si todavía no conocés la URL, podés guardarla después de publicar.</div>
+                <div class="form-grid two-cols">
+                  <label><span>Meta Pixel ID opcional</span><input name="metaPixelId" inputmode="numeric" maxlength="30" /></label>
+                  <label><span>Google Analytics ID opcional</span><input name="googleAnalyticsId" maxlength="24" placeholder="G-XXXXXXXXXX" /></label>
+                </div>
+                <label class="check-row"><input type="checkbox" name="showStickyCta" checked /><span>Mostrar botón fijo de WhatsApp en celulares</span></label>
+              </div>
+            </details>
+
+            <div class="builder-actions">
+              <button class="btn btn-secondary" type="button" data-builder-save>Guardar borrador</button>
+              <button class="btn btn-primary" type="button" data-builder-download>Descargar ZIP listo</button>
+            </div>
+          </form>
+
+          <aside class="panel builder-preview-panel">
+            <div class="panel-head">
+              <div><h2>Vista previa</h2><p class="panel-subtitle">La previsualización no genera leads ni abre WhatsApp.</p></div>
+              <div class="preview-size-switch" role="group" aria-label="Tamaño de vista previa">
+                <button type="button" class="active" data-preview-size="desktop">Escritorio</button>
+                <button type="button" data-preview-size="mobile">Celular</button>
+              </div>
+            </div>
+            <div class="builder-preview-frame" data-builder-preview-wrap>
+              <iframe data-builder-preview title="Vista previa de la landing" sandbox=""></iframe>
+            </div>
+            <div class="notice builder-publish-note">
+              <strong>Después de publicar:</strong> pegá la URL final en este constructor o en “Dominios autorizados”. El ZIP nunca incluye el número; el SDK consulta el WhatsApp vinculado en TrueLead.
             </div>
           </aside>
         </div>
@@ -461,51 +627,89 @@
   </div>
 
   <div class="modal-backdrop" data-modal="project">
-    <div class="modal-card">
-      <h2 data-project-modal-title>Nuevo proyecto</h2>
-      <form class="form" data-project-form>
-        <label><span>Cliente</span><select name="clientId" required data-client-select></select></label>
-        <label><span>Nombre del proyecto</span><input name="name" required placeholder="Landing Junio" /></label>
-        <label>
-          <span>Modo de medición</span>
-          <select name="trackingMode" data-tracking-mode>
-            <option value="landing">Landing → WhatsApp (SDK + QR)</option>
-            <option value="cloud_api">Anuncio → WhatsApp directo (Cloud API)</option>
-            <option value="hybrid">Ambos flujos</option>
-          </select>
-        </label>
-        <div class="form form-subsection" data-landing-config>
-          <label><span>Dominios autorizados de landing</span><textarea name="domain" rows="4" placeholder="https://cliente.com
+    <div class="modal-card project-modal-card" role="dialog" aria-modal="true" aria-labelledby="project-modal-title">
+      <div class="modal-heading">
+        <div>
+          <span class="modal-eyebrow">Configuración</span>
+          <h2 id="project-modal-title" data-project-modal-title>Nuevo proyecto</h2>
+        </div>
+        <button type="button" class="modal-close" data-close-modal aria-label="Cerrar modal">×</button>
+      </div>
+
+      <form class="project-modal-form" data-project-form>
+        <div class="project-modal-scroll" data-project-modal-scroll>
+          <div class="project-form-grid project-form-grid--basics">
+            <label><span>Cliente</span><select name="clientId" required data-client-select></select></label>
+            <label><span>Nombre del proyecto</span><input name="name" required placeholder="Landing Junio" /></label>
+            <label class="project-field-full">
+              <span>Modo de medición</span>
+              <select name="trackingMode" data-tracking-mode>
+                <option value="landing">Landing → WhatsApp (SDK + QR)</option>
+                <option value="cloud_api">Anuncio → WhatsApp directo (Cloud API)</option>
+                <option value="hybrid">Ambos flujos</option>
+              </select>
+            </label>
+          </div>
+
+          <section class="project-config-block" data-landing-config>
+            <div class="project-config-heading">
+              <strong>Landing y WhatsApp</strong>
+              <small>El teléfono se obtiene desde la conexión vinculada.</small>
+            </div>
+            <div class="project-form-grid">
+              <label>
+                <span>Dominios autorizados</span>
+                <textarea name="domain" rows="3" placeholder="https://cliente.com
 https://www.cliente.com
-https://cliente.vercel.app"></textarea></label>
-          <div class="notice">Podés cargar uno o varios dominios. TrueLead solo creará intenciones si el request viene de uno de esos orígenes.</div>
-          <label>
-            <span>WhatsApp vinculado por QR</span>
-            <select name="whatsappSessionId" data-whatsapp-session-select></select>
-          </label>
-          <div class="notice">El SDK abrirá WhatsApp hacia este número y el conector QR detectará el código TL cuando se envíe.</div>
+https://cliente.vercel.app"></textarea>
+                <small class="field-help">Podés cargar varios dominios, uno por línea.</small>
+              </label>
+              <label>
+                <span>WhatsApp vinculado por QR</span>
+                <select name="whatsappSessionId" data-whatsapp-session-select></select>
+                <small class="field-help">El SDK abrirá este número y detectará el código TL enviado.</small>
+              </label>
+            </div>
+          </section>
+
+          <section class="project-config-block">
+            <div class="project-config-heading">
+              <strong>Meta Conversions API</strong>
+              <small>Estos datos son opcionales si todavía no configuraste Meta.</small>
+            </div>
+            <div class="project-form-grid">
+              <label><span>Dataset / Pixel ID</span><input name="metaDatasetId" placeholder="123456789" /></label>
+              <label>
+                <span>Moneda de las compras</span>
+                <select name="metaCurrency">
+                  <option value="ARS">ARS — Peso argentino</option>
+                  <option value="USD">USD — Dólar estadounidense</option>
+                  <option value="UYU">UYU — Peso uruguayo</option>
+                  <option value="CLP">CLP — Peso chileno</option>
+                  <option value="MXN">MXN — Peso mexicano</option>
+                </select>
+              </label>
+              <label><span>Meta CAPI Token</span><textarea name="metaCapiToken" rows="2" placeholder="EAAB..."></textarea></label>
+              <label><span>Test Event Code opcional</span><input name="metaTestEventCode" placeholder="TEST12345" /></label>
+            </div>
+            <div class="notice subtle project-inline-notice">TrueLead envía su propio evento cuando confirma el chat; no resta los resultados que Meta ya mostró.</div>
+          </section>
+
+          <section class="project-config-block hidden" data-cloud-config>
+            <div class="project-config-heading">
+              <strong>WhatsApp Cloud API</strong>
+              <small>Necesario para anuncios que abren WhatsApp directamente.</small>
+            </div>
+            <div class="project-form-grid">
+              <label><span>WhatsApp Business Account ID (WABA)</span><input name="metaWabaId" placeholder="987654321" /></label>
+              <label><span>Phone Number ID de Cloud API</span><input name="metaPhoneNumberId" placeholder="112233445566" /></label>
+              <label class="project-field-full"><span>IDs de anuncios asociados</span><textarea name="metaAdIds" rows="2" placeholder="Un source_id de anuncio por línea"></textarea></label>
+            </div>
+            <div class="notice project-inline-notice">Webhook: <strong>/api/webhooks/meta/whatsapp</strong>. En Render configurá <strong>META_APP_SECRET</strong> y <strong>META_WHATSAPP_VERIFY_TOKEN</strong>.</div>
+          </section>
         </div>
-        <label><span>Meta Dataset / Pixel ID</span><input name="metaDatasetId" placeholder="123456789" /></label>
-        <label><span>Meta CAPI Token</span><textarea name="metaCapiToken" rows="3" placeholder="EAAB..."></textarea></label>
-        <div class="form form-subsection hidden" data-cloud-config>
-          <label><span>WhatsApp Business Account ID (WABA)</span><input name="metaWabaId" placeholder="987654321" /></label>
-          <label><span>Phone Number ID de Cloud API</span><input name="metaPhoneNumberId" placeholder="112233445566" /></label>
-          <label><span>IDs de anuncios asociados</span><textarea name="metaAdIds" rows="3" placeholder="Un source_id de anuncio por línea"></textarea></label>
-          <div class="notice">Webhook: <strong>/api/webhooks/meta/whatsapp</strong>. En Render también configurá <strong>META_APP_SECRET</strong> y <strong>META_WHATSAPP_VERIFY_TOKEN</strong>. Si varios proyectos usan el mismo Phone Number ID, asociá sus IDs de anuncio para evitar atribución ambigua.</div>
-        </div>
-        <label>
-          <span>Moneda de las compras</span>
-          <select name="metaCurrency">
-            <option value="ARS">ARS — Peso argentino</option>
-            <option value="USD">USD — Dólar estadounidense</option>
-            <option value="UYU">UYU — Peso uruguayo</option>
-            <option value="CLP">CLP — Peso chileno</option>
-            <option value="MXN">MXN — Peso mexicano</option>
-          </select>
-        </label>
-        <label><span>Test Event Code opcional</span><input name="metaTestEventCode" placeholder="TEST12345" /></label>
-        <div class="notice subtle">TrueLead envía un evento propio cuando confirma el chat. No reemplaza ni resta los resultados que Meta ya mostró en la campaña.</div>
-        <div class="modal-actions">
+
+        <div class="modal-actions project-modal-actions">
           <button type="button" class="btn btn-secondary" data-close-modal>Cerrar</button>
           <button class="btn btn-primary" type="submit">Guardar proyecto</button>
         </div>
@@ -529,6 +733,7 @@ https://cliente.vercel.app"></textarea></label>
   </div>
 
   <script src="js/api.js"></script>
+  <script src="js/landing-builder.js"></script>
   <script src="js/dashboard.js"></script>
 </body>
 </html>

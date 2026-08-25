@@ -149,6 +149,34 @@ const TrueLeadAPI = {
     if (token) localStorage.removeItem('tl_token');
     return data;
   },
+  async requestBlob(path, options = {}) {
+    const headers = {
+      'Content-Type': 'application/json',
+      ...(options.headers || {})
+    };
+    const token = this.token();
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const csrf = decodeTrueLeadCookie(getTrueLeadCookie('tl_csrf'));
+    if (csrf && !['GET', 'HEAD', 'OPTIONS'].includes(String(options.method || 'GET').toUpperCase())) {
+      headers['X-CSRF-Token'] = csrf;
+    }
+
+    const response = await fetch(this.buildUrl(path), {
+      ...options,
+      credentials: 'include',
+      headers,
+      body: options.body && typeof options.body !== 'string'
+        ? JSON.stringify(options.body)
+        : options.body
+    });
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      if (response.status === 401) this.clearSession();
+      throw new Error(data.error || `Error ${response.status}`);
+    }
+    if (token) localStorage.removeItem('tl_token');
+    return { response, blob: await response.blob() };
+  },
   get(path) { return this.request(path); },
   post(path, body) { return this.request(path, { method: 'POST', body }); },
   put(path, body) { return this.request(path, { method: 'PUT', body }); },

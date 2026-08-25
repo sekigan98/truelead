@@ -1,6 +1,6 @@
 {
   "name": "truelead-functional",
-  "version": "2.0.1",
+  "version": "2.1.1",
   "description": "TrueLead SaaS for confirmed WhatsApp conversations, sales validation and resilient Meta CAPI delivery.",
   "main": "src/server.js",
   "type": "module",
@@ -27,6 +27,7 @@
     "morgan": "^1.10.0",
     "nanoid": "^5.0.9",
     "@whiskeysockets/baileys": "^6.7.18",
+    "archiver": "^5.3.2",
     "pino": "^9.6.0",
     "qrcode": "^1.5.4",
     "nodemailer": "^9.0.5",

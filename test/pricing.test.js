@@ -19,3 +19,10 @@ test('los límites se aplican antes de crear el recurso siguiente', () => {
   assert.equal(isWithinPlanLimit(500, null), true);
   assert.equal(getPlanById('premium').id, 'agency');
 });
+
+test('el constructor de landings se habilita únicamente en planes pagos', () => {
+  assert.equal(getPlanById('free').capabilities.canBuildLandings, false);
+  for (const planId of ['starter', 'pro', 'agency', 'enterprise']) {
+    assert.equal(getPlanById(planId).capabilities.canBuildLandings, true);
+  }
+});

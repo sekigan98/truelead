@@ -1,4 +1,4 @@
-# TrueLead 2.0.1
+# TrueLead 2.1.1
 
 TrueLead mide el tramo que suele quedar invisible entre un clic que abre WhatsApp y una conversación que realmente comenzó. Está pensado para agencias que necesitan separar intención, chat confirmado y venta validada, y devolver esas señales a Meta Conversions API (CAPI).
 
@@ -36,7 +36,10 @@ Referencias oficiales: [Conversions API for Business Messaging](https://develope
 - Registro con verificación de email y sesión mediante cookie `HttpOnly`.
 - Panel de agencia y backoffice administrador separados.
 - Clientes, proyectos, límites por plan y vencimiento efectivo.
+- Formulario de proyectos compacto, responsive y con acciones siempre visibles.
 - Varios WhatsApps por cliente y proyectos asociados a una sesión.
+- Constructor visual de landings por proyecto con vista previa y descarga ZIP.
+- Favicon, logo, portada, galería, colores, copies y analítica configurables.
 - SDK público con whitelist real de dominios.
 - Código criptográficamente aleatorio por intento.
 - Dedupe por visitante/clic y por ID de mensaje entrante.
@@ -61,6 +64,27 @@ Referencias oficiales: [Conversions API for Business Messaging](https://develope
 7. Si luego llega un comprobante, la agencia puede validar la compra y su importe.
 
 Si la persona elimina el código antes de enviar el primer mensaje, el QR/Baileys no tiene una clave determinística para unir ese remitente con una intención concreta. TrueLead no hace una asociación heurística que pueda atribuir el lead al proyecto equivocado.
+
+## Constructor de landings
+
+La pestaña **Crear landing** permite seleccionar un proyecto Landing/Híbrido,
+editar el contenido y descargar un sitio estático listo para GitHub Pages,
+Netlify o Vercel. El paquete contiene HTML, CSS, JavaScript, imágenes optimizadas,
+headers de seguridad e instrucciones de publicación.
+
+El ZIP no contiene un número fijo ni `numeros.json`. Incluye únicamente el
+`projectPublicId` y la URL del SDK; al hacer clic, TrueLead consulta el proyecto
+y abre el WhatsApp que esté vinculado en ese momento. Cambiar el número desde
+el panel no obliga a regenerar la landing.
+
+Los textos se guardan en el proyecto. Las imágenes permanecen en IndexedDB del
+navegador para no inflar la base de datos ni el snapshot de PostgreSQL. Antes de
+descargar se optimizan y se validan nuevamente en el servidor. Si la edición
+continúa desde otro dispositivo, hay que volver a seleccionar las imágenes.
+
+Después de publicar, la URL final debe agregarse a **Dominios autorizados**. El
+constructor puede hacerlo automáticamente si se completa “URL publicada o
+prevista” antes de guardar.
 
 ## SDK
 

@@ -1,4 +1,4 @@
-# TrueLead API 2.0
+# TrueLead API 2.1
 
 Base de producción: `https://app.truelead.com.ar`.
 
@@ -112,11 +112,40 @@ El POST exige `X-Hub-Signature-256` y se valida con HMAC-SHA256 sobre el body or
 - `GET /api/agency/purchases?range=month`
 - `PATCH /api/agency/purchases/:id/status`
 - `GET /api/agency/exports/leads?range=month&mode=confirmed&format=xlsx`
+- `PUT /api/agency/landing-builder/projects/:projectId`
+- `POST /api/agency/landing-builder/projects/:projectId/export`
 
 Los endpoints con rango aceptan `tzOffsetMinutes` con el mismo valor de
 `Date#getTimezoneOffset()` del navegador. Para un rango personalizado también se
 envían `from=YYYY-MM-DD` y `to=YYYY-MM-DD`; así “Hoy” y los límites de fecha se
 calculan en la zona horaria de la agencia, no en UTC.
+
+### Constructor de landings
+
+Guardar configuración editable:
+
+```http
+PUT /api/agency/landing-builder/projects/:projectId
+Content-Type: application/json
+```
+
+```json
+{
+  "config": {
+    "brandName": "Mi marca",
+    "headline": "Una propuesta clara",
+    "ctaLabel": "Hablar por WhatsApp",
+    "whatsappMessage": "Hola, quiero información. Mi código es: {{code}}",
+    "publishedOrigin": "https://mi-marca.vercel.app"
+  }
+}
+```
+
+Cuando `publishedOrigin` es válido se agrega sin duplicados a la whitelist del
+proyecto. La exportación recibe la misma configuración y assets como data URLs
+validadas, y responde `application/zip`. Requiere un proyecto Landing/Híbrido,
+plan Starter o superior, sesión y CSRF. El ZIP incluye el `projectPublicId`,
+pero nunca el número de WhatsApp ni tokens privados.
 
 ### Confirmación manual excepcional
 

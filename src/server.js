@@ -11,6 +11,7 @@ import { agencyRouter } from './routes/agency.routes.js';
 import { preleadRouter } from './routes/prelead.routes.js';
 import { adminRouter } from './routes/admin.routes.js';
 import { whatsappRouter } from './routes/whatsapp.routes.js';
+import { landingBuilderRouter } from './routes/landingBuilder.routes.js';
 import { whatsappManager } from './services/whatsappBaileys.service.js';
 import { publicRouter } from './routes/public.routes.js';
 import { isProduction, validateRuntimeConfig } from './config.js';
@@ -149,6 +150,10 @@ morgan.token('safe-url', (req) => String(req.originalUrl || req.url || '').split
 app.use(morgan(process.env.NODE_ENV === 'production'
   ? ':remote-addr - :remote-user [:date[clf]] ":method :safe-url HTTP/:http-version" :status :res[content-length] ":referrer" ":user-agent"'
   : 'dev'));
+
+// El exportador acepta imágenes más grandes que el JSON general. Se monta
+// antes del parser de 1 MB y autentica/valida CSRF antes de leer ese body.
+app.use('/api/agency/landing-builder', wrapAsyncRouter(landingBuilderRouter));
 
 app.use(express.json({
   limit: '1mb',

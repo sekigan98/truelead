@@ -33,6 +33,7 @@ function setTab(tab) {
     overview: 'Resumen',
     clients: 'Clientes',
     projects: 'Proyectos',
+    'landing-builder': 'Crear landing',
     leads: 'Leads reales',
     meta: 'Meta CAPI',
     purchases: 'Comprobantes',
@@ -624,6 +625,7 @@ async function loadAll() {
     renderLeads();
     renderClients();
     renderProjects();
+    window.TrueLeadLandingBuilder?.refresh(state.projects, planCapabilities());
     renderConversionJobs();
     renderPurchases();
     renderWhatsapp();
@@ -756,6 +758,8 @@ function openProjectModal(projectId = '') {
 
   updateProjectModeFields();
 
+  const scrollArea = modal.querySelector('[data-project-modal-scroll]');
+  if (scrollArea) scrollArea.scrollTop = 0;
   modal.classList.add('open');
 }
 
@@ -1032,6 +1036,14 @@ document.querySelectorAll('[data-export-format]').forEach(button => {
 });
 
 document.querySelector('[data-open-wa]')?.addEventListener('click', () => setTab('whatsapp'));
+
+window.addEventListener('truelead:project-updated', (event) => {
+  const project = event.detail;
+  if (!project?.id) return;
+  const index = state.projects.findIndex((item) => item.id === project.id);
+  if (index !== -1) state.projects[index] = { ...state.projects[index], ...project };
+  renderProjects();
+});
 
 const rangeSelect = document.querySelector('[data-range-filter]');
 const rangeFrom = document.querySelector('[data-range-from]');
