@@ -62,7 +62,7 @@ function hydrateSessionLinks() {
 
   document.querySelectorAll('a[href="/register"], a[href="register"], a[href="register.html"]').forEach((link) => {
     link.href = panelHref;
-    if (/crear|empezar|escalar|contactar/i.test(link.textContent || '')) {
+    if (/crear|empezar|escalar|contactar|elegir|probar/i.test(link.textContent || '')) {
       link.textContent = panelText;
     }
   });
