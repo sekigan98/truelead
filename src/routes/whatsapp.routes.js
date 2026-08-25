@@ -1,12 +1,12 @@
 import express from 'express';
 import { db } from '../lib/db.js';
 import { cleanString, normalizeWhatsAppNumber } from '../lib/utils.js';
-import { requireAuth } from '../middleware/auth.js';
-import { getPlanById, getPlanCapabilities, isWithinPlanLimit } from '../lib/pricing.js';
+import { requireAuth, requireActiveAgency } from '../middleware/auth.js';
+import { getPlanById, getPlanCapabilities, hasActiveEntitlement, isWithinPlanLimit } from '../lib/pricing.js';
 
 export const whatsappRouter = express.Router();
 
-whatsappRouter.use(requireAuth);
+whatsappRouter.use(requireAuth, requireActiveAgency);
 
 function getManager(req) {
   return req.app.locals.whatsappManager;
@@ -31,8 +31,14 @@ function requireWhatsappAllowed(req, res) {
 
 function enrichSession(req, session) {
   if (!session) return null;
+  const agency = db.data.agencies.find((item) => item.id === req.auth.agencyId);
+  const canViewQr = req.auth.role === 'admin' || (
+    hasActiveEntitlement(agency) && getPlanCapabilities(agency?.plan || 'free').canConnectWhatsapp
+  );
   return {
     ...session,
+    qr: null,
+    qrDataUrl: canViewQr ? session.qrDataUrl : null,
     client: getClientName(req.auth.agencyId, session.clientId)
   };
 }
@@ -58,15 +64,27 @@ whatsappRouter.post('/request-qr', async (req, res) => {
     const label = cleanString(req.body.label || 'WhatsApp principal', 120);
     const sessionId = cleanString(req.body.sessionId, 80);
 
-    if (!sessionId) {
-      const client = db.data.clients.find((c) => c.id === clientId && c.agencyId === req.auth.agencyId);
-      if (!client) {
-        return res.status(400).json({ error: 'Seleccioná un cliente válido para vincular este WhatsApp.' });
-      }
+    const existingSession = sessionId
+      ? getManager(req).getSession(req.auth.agencyId, sessionId)
+      : null;
+    if (sessionId && !existingSession) return res.status(404).json({ error: 'WhatsApp vinculado no encontrado.' });
 
+    const effectiveClientId = clientId || existingSession?.clientId || '';
+    const client = db.data.clients.find((item) => item.id === effectiveClientId && item.agencyId === req.auth.agencyId);
+    if (!client) {
+      return res.status(400).json({ error: 'Seleccioná un cliente válido para vincular este WhatsApp.' });
+    }
+
+    if (!sessionId) {
       const agency = db.data.agencies.find((a) => a.id === req.auth.agencyId);
       const plan = getPlanById(agency?.plan || 'starter');
-      const current = db.data.whatsappSessions.filter((session) => session.agencyId === req.auth.agencyId).length;
+      const qrCount = db.data.whatsappSessions.filter((session) => session.agencyId === req.auth.agencyId).length;
+      const cloudPhoneIds = new Set(db.data.projects
+        .filter((project) => project.agencyId === req.auth.agencyId)
+        .filter((project) => project.trackingMode === 'cloud_api' || (project.trackingMode === 'hybrid' && !project.whatsappSessionId))
+        .map((project) => project.metaPhoneNumberId)
+        .filter(Boolean));
+      const current = qrCount + cloudPhoneIds.size;
       if (!isWithinPlanLimit(current, plan.whatsappLimit)) {
         return res.status(403).json({ error: `Tu plan ${plan.name} permite hasta ${plan.whatsappLimit} WhatsApp(s) conectados. Actualizá el plan para agregar más.` });
       }
@@ -75,7 +93,7 @@ whatsappRouter.post('/request-qr', async (req, res) => {
     const session = await getManager(req).start({
       agencyId: req.auth.agencyId,
       sessionId,
-      clientId,
+      clientId: effectiveClientId,
       label
     });
 
@@ -155,12 +173,15 @@ whatsappRouter.post('/reset', async (req, res) => {
 whatsappRouter.post('/mark-connected', async (req, res) => {
   const allowed = requireWhatsappAllowed(req, res);
   if (!allowed.ok) return;
-  if (process.env.WHATSAPP_ALLOW_DEMO_CONNECT === 'false') {
+  if (process.env.NODE_ENV === 'production' || process.env.WHATSAPP_ALLOW_DEMO_CONNECT !== 'true') {
     return res.status(403).json({ error: 'La conexión demo está desactivada.' });
   }
 
   const sessionId = cleanString(req.body.sessionId || req.query.sessionId, 80);
   if (!sessionId) return res.status(400).json({ error: 'Falta sessionId.' });
+  if (!getManager(req).getSession(req.auth.agencyId, sessionId)) {
+    return res.status(404).json({ error: 'WhatsApp vinculado no encontrado.' });
+  }
 
   const session = await getManager(req).updateSession(req.auth.agencyId, sessionId, {
     status: 'connected',

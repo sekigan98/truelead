@@ -11,6 +11,11 @@ import makeWASocket, {
 import { db } from '../lib/db.js';
 import { cleanString, jidToLid, jidToPhone, normalizeLeadPhone, normalizeWhatsAppNumber, isLikelyWhatsAppLidNumber, nowIso } from '../lib/utils.js';
 import { registerIncomingWhatsAppMessage } from './leadEvents.service.js';
+import { getPlanCapabilities, hasActiveEntitlement } from '../lib/pricing.js';
+
+function hasWhatsappEntitlement(agency) {
+  return hasActiveEntitlement(agency) && getPlanCapabilities(agency?.plan || 'free').canConnectWhatsapp;
+}
 
 function getDataRoot() {
   if (process.env.WHATSAPP_SESSION_DIR) return process.env.WHATSAPP_SESSION_DIR;
@@ -165,7 +170,9 @@ function resolvePhoneFromLid({ agencyId, sessionId, lid = '' }) {
   );
   if (exact) return normalizeLeadPhone(exact.phone);
 
-  const fallback = db.data.whatsappContacts.find((item) => item.lid === lid && isValidLeadPhone(item.phone));
+  const fallback = db.data.whatsappContacts.find((item) =>
+    item.lid === lid && item.agencyId === agencyId && isValidLeadPhone(item.phone)
+  );
   return normalizeLeadPhone(fallback?.phone || '');
 }
 
@@ -175,8 +182,7 @@ function extractSenderIdentity(message = {}, session = {}, sock = null) {
     message.key?.remoteJid,
     message.key?.participant,
     message.participant,
-    ...collectJids(message.key || {}),
-    ...collectJids(message.message || {})
+    ...collectJids(message.key || {})
   ]);
 
   const lid = jids.map(jidToLid).find(Boolean) || '';
@@ -201,36 +207,54 @@ function extractContactIdentity(contact = {}) {
   return { lid, phone, name: cleanString(name, 160) };
 }
 
-function sessionFolderName(sessionId) {
-  return String(sessionId || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+function safeFolderName(value) {
+  return String(value || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+}
+
+function runtimeKey(agencyId, sessionId) {
+  return `${agencyId}:${sessionId}`;
+}
+
+async function secureSessionDirectory(directory) {
+  await fs.chmod(directory, 0o700).catch(() => {});
+  const entries = await fs.readdir(directory, { withFileTypes: true }).catch(() => []);
+  await Promise.all(entries.map(async (entry) => {
+    const target = path.join(directory, entry.name);
+    if (entry.isDirectory()) return secureSessionDirectory(target);
+    return fs.chmod(target, 0o600).catch(() => {});
+  }));
 }
 
 export class WhatsAppBaileysManager {
   constructor() {
     this.instances = new Map();
     this.qrWaiters = new Map();
+    this.qrCodes = new Map();
     this.intentionalDisconnects = new Set();
     this.sessionRoot = getDataRoot();
   }
 
   async init() {
-    await fs.mkdir(this.sessionRoot, { recursive: true });
+    await fs.mkdir(this.sessionRoot, { recursive: true, mode: 0o700 });
+    await fs.chmod(this.sessionRoot, 0o700).catch(() => {});
     ensureWhatsappContactCollection();
 
     // Migration suave: sesiones viejas sin label/clientId siguen funcionando.
     // También repara números propios guardados desde Baileys con suffix de dispositivo
     // (ej.: 5491124649559:2@s.whatsapp.net -> 5491124649559).
-    let migrated = false;
     for (const session of db.data.whatsappSessions || []) {
       session.label = session.label || 'WhatsApp principal';
       session.clientId = session.clientId || '';
       session.updatedAt = session.updatedAt || nowIso();
+      if (session.qr || session.qrDataUrl) {
+        session.qr = null;
+        session.qrDataUrl = null;
+      }
 
       const fixedNumber = normalizeWhatsAppNumber(session.number || '');
       if (fixedNumber && fixedNumber !== session.number) {
         session.number = fixedNumber;
         session.updatedAt = nowIso();
-        migrated = true;
       }
     }
 
@@ -239,7 +263,6 @@ export class WhatsAppBaileysManager {
       if (fixedProjectNumber && fixedProjectNumber !== project.whatsappNumber) {
         project.whatsappNumber = fixedProjectNumber;
         project.updatedAt = nowIso();
-        migrated = true;
       }
     }
 
@@ -249,7 +272,6 @@ export class WhatsAppBaileysManager {
           lead.whatsappFromLid = lead.whatsappFromLid || `${normalizeWhatsAppNumber(lead[field])}@lid`;
           lead[field] = '';
           lead.updatedAt = nowIso();
-          migrated = true;
         }
       }
     }
@@ -259,7 +281,6 @@ export class WhatsAppBaileysManager {
         message.fromLid = message.fromLid || `${normalizeWhatsAppNumber(message.fromPhone)}@lid`;
         message.fromPhone = '';
         message.updatedAt = nowIso();
-        migrated = true;
       }
     }
 
@@ -268,19 +289,15 @@ export class WhatsAppBaileysManager {
         purchase.whatsappFromLid = purchase.whatsappFromLid || `${normalizeWhatsAppNumber(purchase.whatsappFromPhone)}@lid`;
         purchase.whatsappFromPhone = '';
         purchase.updatedAt = nowIso();
-        migrated = true;
       }
     }
 
-    if (migrated) {
-      await db.save();
-    } else {
-      await db.save();
-    }
+    await db.save();
 
     if (process.env.WHATSAPP_AUTO_RESTORE === 'true') {
       const sessions = db.data.whatsappSessions.filter((session) =>
-        ['connected', 'connecting', 'qr'].includes(session.status)
+        ['connected', 'connecting', 'qr'].includes(session.status) &&
+        hasWhatsappEntitlement(db.data.agencies.find((agency) => agency.id === session.agencyId))
       );
 
       for (const session of sessions) {
@@ -299,7 +316,12 @@ export class WhatsAppBaileysManager {
   listSessions(agencyId) {
     return db.data.whatsappSessions
       .filter((session) => session.agencyId === agencyId)
-      .sort((a, b) => String(b.updatedAt || b.createdAt).localeCompare(String(a.updatedAt || a.createdAt)));
+      .sort((a, b) => String(b.updatedAt || b.createdAt).localeCompare(String(a.updatedAt || a.createdAt)))
+      .map((session) => ({
+        ...session,
+        qr: null,
+        qrDataUrl: this.qrCodes.get(runtimeKey(session.agencyId, session.id)) || null
+      }));
   }
 
   getSession(agencyId, sessionId = '') {
@@ -315,9 +337,17 @@ export class WhatsAppBaileysManager {
       ? db.data.whatsappSessions.find((s) => s.id === sessionId && s.agencyId === agencyId)
       : null;
 
+    if (sessionId && !session) {
+      throw new Error('La sesión de WhatsApp indicada no pertenece a esta agencia.');
+    }
+
     if (!session) {
+      const client = db.data.clients.find((item) => item.id === clientId && item.agencyId === agencyId);
+      if (!client) throw new Error('El cliente indicado no pertenece a esta agencia.');
+      let generatedId = `wa_${nanoid(10)}`;
+      while (db.data.whatsappSessions.some((item) => item.id === generatedId)) generatedId = `wa_${nanoid(10)}`;
       session = {
-        id: sessionId || `wa_${nanoid(10)}`,
+        id: generatedId,
         agencyId,
         clientId: cleanString(clientId, 80),
         label: cleanString(label || 'WhatsApp principal', 120),
@@ -335,6 +365,8 @@ export class WhatsAppBaileysManager {
     }
 
     if (clientId !== undefined && clientId !== null && String(clientId).trim()) {
+      const client = db.data.clients.find((item) => item.id === clientId && item.agencyId === agencyId);
+      if (!client) throw new Error('El cliente indicado no pertenece a esta agencia.');
       session.clientId = cleanString(clientId, 80);
     }
     if (label !== undefined && label !== null && String(label).trim()) {
@@ -347,8 +379,17 @@ export class WhatsAppBaileysManager {
   }
 
   async updateSession(agencyId, sessionId, patch) {
-    const session = this.ensureSessionRecord({ agencyId, sessionId });
+    const session = db.data.whatsappSessions.find((item) => item.id === sessionId && item.agencyId === agencyId);
+    if (!session) return null;
     const normalizedPatch = { ...patch };
+    const key = runtimeKey(agencyId, sessionId);
+
+    if (Object.prototype.hasOwnProperty.call(normalizedPatch, 'qrDataUrl')) {
+      if (normalizedPatch.qrDataUrl) this.qrCodes.set(key, normalizedPatch.qrDataUrl);
+      else this.qrCodes.delete(key);
+      normalizedPatch.qrDataUrl = null;
+    }
+    if (Object.prototype.hasOwnProperty.call(normalizedPatch, 'qr')) normalizedPatch.qr = null;
 
     if (Object.prototype.hasOwnProperty.call(normalizedPatch, 'number')) {
       normalizedPatch.number = normalizeWhatsAppNumber(normalizedPatch.number);
@@ -358,20 +399,33 @@ export class WhatsAppBaileysManager {
       updatedAt: nowIso()
     });
     await db.save();
-    return session;
+    return this.getSession(agencyId, sessionId);
   }
 
   async start({ agencyId, sessionId = '', clientId = '', label = '' }) {
+    const agency = db.data.agencies.find((item) => item.id === agencyId);
+    if (!hasWhatsappEntitlement(agency)) {
+      throw new Error('La agencia no tiene un plan activo para conectar WhatsApp.');
+    }
     const sessionRecord = this.ensureSessionRecord({ agencyId, sessionId, clientId, label });
     const sid = sessionRecord.id;
+    const key = runtimeKey(agencyId, sid);
 
-    const existing = this.instances.get(sid);
+    const existing = this.instances.get(key);
     if (existing?.sock) {
       return this.getSession(agencyId, sid);
     }
 
-    const sessionDir = path.join(this.sessionRoot, sessionFolderName(sid));
-    await fs.mkdir(sessionDir, { recursive: true });
+    const agencyDir = path.join(this.sessionRoot, safeFolderName(agencyId));
+    const sessionDir = path.join(agencyDir, safeFolderName(sid));
+    const legacyDir = path.join(this.sessionRoot, safeFolderName(sid));
+    await fs.mkdir(agencyDir, { recursive: true, mode: 0o700 });
+    try {
+      await fs.access(legacyDir);
+      await fs.access(sessionDir).catch(() => fs.rename(legacyDir, sessionDir));
+    } catch {}
+    await fs.mkdir(sessionDir, { recursive: true, mode: 0o700 });
+    await secureSessionDirectory(sessionDir);
     await this.updateSession(agencyId, sid, {
       status: 'connecting',
       lastError: '',
@@ -392,9 +446,12 @@ export class WhatsAppBaileysManager {
       printQRInTerminal: false
     });
 
-    this.instances.set(sid, { sock, saveCreds, agencyId });
+    this.instances.set(key, { sock, saveCreds, agencyId });
 
-    sock.ev.on('creds.update', saveCreds);
+    sock.ev.on('creds.update', async () => {
+      await saveCreds();
+      await secureSessionDirectory(sessionDir);
+    });
 
     const rememberContacts = async (contacts = []) => {
       const list = Array.isArray(contacts) ? contacts : [contacts];
@@ -430,15 +487,15 @@ export class WhatsAppBaileysManager {
 
         const session = await this.updateSession(agencyId, sid, {
           status: 'qr',
-          qr,
+          qr: null,
           qrDataUrl,
           lastActivityAt: nowIso()
         });
 
-        const waiter = this.qrWaiters.get(sid);
+        const waiter = this.qrWaiters.get(key);
         if (waiter) {
           waiter(session);
-          this.qrWaiters.delete(sid);
+          this.qrWaiters.delete(key);
         }
       }
 
@@ -454,10 +511,10 @@ export class WhatsAppBaileysManager {
           lastError: ''
         });
 
-        const waiter = this.qrWaiters.get(sid);
+        const waiter = this.qrWaiters.get(key);
         if (waiter) {
           waiter(this.getSession(agencyId, sid));
-          this.qrWaiters.delete(sid);
+          this.qrWaiters.delete(key);
         }
       }
 
@@ -466,10 +523,10 @@ export class WhatsAppBaileysManager {
 
         // Cuando el cierre lo pidió el usuario desde el panel, Baileys suele devolver
         // "Intentional Logout". No debe mostrarse como error ni recrear la sesión.
-        if (this.intentionalDisconnects.has(sid)) {
-          this.intentionalDisconnects.delete(sid);
-          this.instances.delete(sid);
-          this.qrWaiters.delete(sid);
+        if (this.intentionalDisconnects.has(key)) {
+          this.intentionalDisconnects.delete(key);
+          this.instances.delete(key);
+          this.qrWaiters.delete(key);
           return;
         }
 
@@ -483,7 +540,7 @@ export class WhatsAppBaileysManager {
           lastActivityAt: nowIso()
         });
 
-        this.instances.delete(sid);
+        this.instances.delete(key);
 
         if (shouldReconnect && process.env.WHATSAPP_DISABLE_RECONNECT !== 'true') {
           setTimeout(() => {
@@ -501,13 +558,17 @@ export class WhatsAppBaileysManager {
       }
     });
 
+    const configuredWait = Number(process.env.WHATSAPP_QR_WAIT_MS || 25000);
+    const qrWaitMs = Number.isFinite(configuredWait)
+      ? Math.max(1000, Math.min(60_000, configuredWait))
+      : 25_000;
     const session = await new Promise((resolve) => {
       const timeout = setTimeout(() => {
-        this.qrWaiters.delete(sid);
+        this.qrWaiters.delete(key);
         resolve(this.getSession(agencyId, sid));
-      }, Number(process.env.WHATSAPP_QR_WAIT_MS || 25000));
+      }, qrWaitMs);
 
-      this.qrWaiters.set(sid, (currentSession) => {
+      this.qrWaiters.set(key, (currentSession) => {
         clearTimeout(timeout);
         resolve(currentSession);
       });
@@ -518,11 +579,13 @@ export class WhatsAppBaileysManager {
 
   async handleMessage(session, message) {
     try {
+      const agency = db.data.agencies.find((item) => item.id === session.agencyId);
+      if (!hasWhatsappEntitlement(agency)) return { ok: true, skipped: true, reason: 'Plan inactivo o vencido.' };
       if (!message?.message) return null;
       if (message.key?.fromMe) return null;
       if (message.key?.remoteJid?.endsWith('@g.us')) return null;
 
-      const sender = extractSenderIdentity(message, session, this.instances.get(session.id)?.sock || null);
+      const sender = extractSenderIdentity(message, session, this.instances.get(runtimeKey(session.agencyId, session.id))?.sock || null);
       const content = getContentInfo(message);
 
       if (!content.text && !content.hasMedia) return null;
@@ -574,9 +637,10 @@ export class WhatsAppBaileysManager {
       updatedAt: nowIso()
     };
 
-    this.intentionalDisconnects.add(session.id);
+    const key = runtimeKey(agencyId, session.id);
+    this.intentionalDisconnects.add(key);
 
-    const instance = this.instances.get(session.id);
+    const instance = this.instances.get(key);
     if (instance?.sock) {
       try {
         await instance.sock.logout();
@@ -586,12 +650,14 @@ export class WhatsAppBaileysManager {
       } catch {}
     }
 
-    this.instances.delete(session.id);
-    this.qrWaiters.delete(session.id);
+    this.instances.delete(key);
+    this.qrWaiters.delete(key);
+    this.qrCodes.delete(key);
 
-    await fs.rm(path.join(this.sessionRoot, sessionFolderName(session.id)), { recursive: true, force: true });
+    await fs.rm(path.join(this.sessionRoot, safeFolderName(agencyId), safeFolderName(session.id)), { recursive: true, force: true });
+    await fs.rm(path.join(this.sessionRoot, safeFolderName(session.id)), { recursive: true, force: true });
 
-    db.data.whatsappSessions = (db.data.whatsappSessions || []).filter((item) => item.id !== session.id);
+    db.data.whatsappSessions = (db.data.whatsappSessions || []).filter((item) => !(item.id === session.id && item.agencyId === agencyId));
 
     // Si algún proyecto usaba este WhatsApp, queda sin WhatsApp asignado hasta que el usuario elija otro.
     for (const project of db.data.projects || []) {
@@ -602,11 +668,25 @@ export class WhatsAppBaileysManager {
     }
 
     await db.save();
+    const forgetIntent = setTimeout(() => this.intentionalDisconnects.delete(key), 30_000);
+    forgetIntent.unref?.();
     return removedSession;
   }
 
   async resetSession(agencyId, sessionId = '') {
     return this.disconnect(agencyId, sessionId);
+  }
+
+  async shutdown() {
+    for (const [key, instance] of this.instances.entries()) {
+      this.intentionalDisconnects.add(key);
+      try {
+        instance.sock?.end?.(new Error('TrueLead server shutdown'));
+      } catch {}
+    }
+    this.instances.clear();
+    this.qrWaiters.clear();
+    this.qrCodes.clear();
   }
 }
 

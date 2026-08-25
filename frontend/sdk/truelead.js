@@ -2,9 +2,15 @@
 (function () {
   const currentScript = document.currentScript;
   const projectPublicId = currentScript?.dataset.project || '';
-  const apiBase = currentScript?.dataset.api || new URL(currentScript.src).origin;
+  const scriptOrigin = currentScript?.src ? new URL(currentScript.src, location.href).origin : location.origin;
+  const apiBase = String(currentScript?.dataset.api || scriptOrigin).replace(/\/$/, '');
   const defaultMessage = currentScript?.dataset.message || '';
-  const buttons = document.querySelectorAll('[data-truelead-whatsapp]');
+  let memoryVisitorId = '';
+
+  function createVisitorId() {
+    return 'v_' + (globalThis.crypto?.randomUUID?.().replaceAll('-', '') ||
+      (Math.random().toString(36).slice(2) + Date.now().toString(36)));
+  }
 
   function getCookie(name) {
     return document.cookie
@@ -15,12 +21,17 @@
 
   function getVisitorId() {
     const key = 'truelead_visitor_id';
-    let value = localStorage.getItem(key);
-    if (!value) {
-      value = 'v_' + Math.random().toString(36).slice(2) + Date.now().toString(36);
-      localStorage.setItem(key, value);
+    try {
+      let value = localStorage.getItem(key);
+      if (!value) {
+        value = createVisitorId();
+        localStorage.setItem(key, value);
+      }
+      return value;
+    } catch {
+      memoryVisitorId ||= createVisitorId();
+      return memoryVisitorId;
     }
-    return value;
   }
 
   function collectUtm() {
@@ -33,6 +44,13 @@
     return out;
   }
 
+  function getFbc() {
+    const cookieValue = getCookie('_fbc');
+    if (cookieValue) return cookieValue;
+    const fbclid = new URLSearchParams(location.search).get('fbclid');
+    return fbclid ? `fb.1.${Date.now()}.${fbclid}` : '';
+  }
+
   async function createPrelead(button) {
     const messageTemplate = button?.dataset.trueleadMessage || defaultMessage || '';
     const buttonSource = button?.dataset.trueleadSource || button?.id || button?.textContent?.trim() || '';
@@ -42,13 +60,13 @@
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         projectPublicId,
-        landingUrl: location.href,
+        landingUrl: location.origin + location.pathname,
         landingOrigin: location.origin,
         visitorId: getVisitorId(),
         buttonSource,
         messageTemplate,
         fbp: getCookie('_fbp'),
-        fbc: getCookie('_fbc'),
+        fbc: getFbc(),
         utm: collectUtm()
       })
     });
@@ -65,7 +83,9 @@
     return;
   }
 
-  buttons.forEach((button) => {
+  function bindButton(button) {
+    if (button.dataset.trueleadBound === projectPublicId) return;
+    button.dataset.trueleadBound = projectPublicId;
     button.addEventListener('click', async (event) => {
       event.preventDefault();
 
@@ -87,5 +107,25 @@
         button.removeAttribute('aria-busy');
       }
     });
+  }
+
+  function bindButtons(root = document) {
+    if (root.matches?.('[data-truelead-whatsapp]')) bindButton(root);
+    root.querySelectorAll?.('[data-truelead-whatsapp]').forEach(bindButton);
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => bindButtons(), { once: true });
+  } else {
+    bindButtons();
+  }
+
+  const observer = new MutationObserver((mutations) => {
+    for (const mutation of mutations) {
+      for (const node of mutation.addedNodes) {
+        if (node.nodeType === Node.ELEMENT_NODE) bindButtons(node);
+      }
+    }
   });
+  observer.observe(document.documentElement, { childList: true, subtree: true });
 })();

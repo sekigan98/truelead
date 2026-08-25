@@ -60,7 +60,7 @@ export const PLAN_DEFINITIONS = [
     features: [
       '1 cliente',
       'Hasta 5 proyectos / landings',
-      '1 WhatsApp conectado por QR',
+      '1 conexión WhatsApp (QR o Cloud API)',
       'Teléfono editable manualmente por lead',
       'Exportación CSV/XLSX incluida',
       'Leads reales y Meta CAPI'
@@ -94,7 +94,7 @@ export const PLAN_DEFINITIONS = [
     features: [
       'Hasta 5 clientes',
       'Hasta 25 proyectos / landings',
-      'Hasta 5 WhatsApps conectados',
+      'Hasta 5 conexiones QR / Cloud API',
       'Teléfono editable manualmente por lead',
       'Meta Conversions API',
       'Exportación CSV/XLSX incluida'
@@ -127,7 +127,7 @@ export const PLAN_DEFINITIONS = [
     features: [
       'Hasta 20 clientes',
       'Hasta 100 proyectos / landings',
-      'Hasta 20 WhatsApps conectados',
+      'Hasta 20 conexiones QR / Cloud API',
       'Teléfono editable manualmente por lead',
       'Exportación CSV/XLSX por fechas',
       'Soporte prioritario'
@@ -241,6 +241,17 @@ export function getPlanById(id) {
   const normalized = String(id || 'free').toLowerCase();
   const target = PLAN_ALIASES[normalized] || normalized;
   return PLAN_DEFINITIONS.find((plan) => plan.id === target) || getPlanById('free');
+}
+
+export function isAgencyExpired(agency, now = new Date()) {
+  if (!agency || agency.plan === 'free' || !agency.expiresAt) return false;
+  const expiresAt = new Date(agency.expiresAt);
+  return !Number.isNaN(expiresAt.getTime()) && expiresAt.getTime() < now.getTime();
+}
+
+export function hasActiveEntitlement(agency) {
+  if (!agency || agency.status !== 'active') return false;
+  return !isAgencyExpired(agency);
 }
 
 export function getPlanCapabilities(id) {

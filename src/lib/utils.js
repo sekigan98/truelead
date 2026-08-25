@@ -26,13 +26,10 @@ export function isLikelyWhatsAppLidNumber(value) {
   const digits = normalizePhone(value);
   if (!digits) return false;
 
-  // Los LID de WhatsApp son identificadores opacos, no teléfonos. En Baileys
-  // pueden llegar como 162882893422688@lid y si se normalizan como teléfono
-  // terminan contaminando leads/exportaciones. Para Argentina aceptamos móviles
-  // reales 549 + 10 dígitos y rechazamos IDs opacos largos.
-  if (/^549\d{10}$/.test(digits)) return false;
-  if (/^54\d{8,12}$/.test(digits) && digits.length <= 13) return false;
-  return digits.length >= 15;
+  // Los JID @lid se rechazan de forma inequívoca antes de llegar acá. Como
+  // E.164 admite hasta 15 dígitos, un número de esa longitud no puede marcarse
+  // como LID solo por su tamaño; reservamos esta heurística para valores mayores.
+  return digits.length > 15;
 }
 
 export function normalizeLeadPhone(value) {
@@ -40,6 +37,7 @@ export function normalizeLeadPhone(value) {
   if (!raw) return '';
   if (isWhatsAppLidJid(raw)) return '';
   const digits = normalizeWhatsAppNumber(raw);
+  if (digits.length < 7 || digits.length > 15) return '';
   if (isLikelyWhatsAppLidNumber(digits)) return '';
   return digits;
 }
@@ -71,11 +69,18 @@ export function sha256(value) {
   return crypto.createHash('sha256').update(normalized).digest('hex');
 }
 
+export function sha256Exact(value) {
+  const raw = String(value ?? '');
+  if (!raw) return undefined;
+  return crypto.createHash('sha256').update(raw).digest('hex');
+}
+
 export function publicCode(prefix = 'TL', length = 6) {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   let out = '';
+  const bytes = crypto.randomBytes(length);
   for (let i = 0; i < length; i++) {
-    out += alphabet[Math.floor(Math.random() * alphabet.length)];
+    out += alphabet[bytes[i] % alphabet.length];
   }
   return `${prefix}-${out}`;
 }
@@ -90,7 +95,10 @@ export function safeJson(value) {
 
 export function omitSensitiveProject(project = {}) {
   const copy = { ...project };
-  if (copy.metaCapiToken) copy.metaCapiToken = '••••••••••••';
+  copy.metaCapiConfigured = Boolean(copy.metaCapiToken || copy.metaAccessToken);
+  delete copy.metaCapiToken;
+  delete copy.metaAccessToken;
+  if (copy.whatsappSession?.qr) copy.whatsappSession.qr = null;
   return copy;
 }
 
@@ -186,7 +194,10 @@ export function originMatchesAuthorizedDomains(originValue, allowedValue) {
   const allowed = parseAuthorizedDomains(allowedValue);
   return allowed.some((item) => {
     if (item.wildcard) {
-      return url.hostname === item.hostname || url.hostname.endsWith(`.${item.hostname}`);
+      const allowedProtocol = new URL(item.origin).protocol;
+      return url.protocol === allowedProtocol && (
+        url.hostname === item.hostname || url.hostname.endsWith(`.${item.hostname}`)
+      );
     }
     return item.origin === origin;
   });
@@ -204,46 +215,65 @@ export function shortHashLabel(hashOrPhone) {
 }
 
 
-export function startOfDay(date = new Date()) {
-  const d = new Date(date);
-  d.setHours(0, 0, 0, 0);
-  return d;
+export function startOfDay(date = new Date(), timezoneOffsetMinutes = 0) {
+  const offset = Number(timezoneOffsetMinutes || 0);
+  const shifted = new Date(new Date(date).getTime() - offset * 60_000);
+  shifted.setUTCHours(0, 0, 0, 0);
+  return new Date(shifted.getTime() + offset * 60_000);
 }
 
-export function endOfDay(date = new Date()) {
-  const d = new Date(date);
-  d.setHours(23, 59, 59, 999);
-  return d;
+export function endOfDay(date = new Date(), timezoneOffsetMinutes = 0) {
+  const offset = Number(timezoneOffsetMinutes || 0);
+  const shifted = new Date(new Date(date).getTime() - offset * 60_000);
+  shifted.setUTCHours(23, 59, 59, 999);
+  return new Date(shifted.getTime() + offset * 60_000);
+}
+
+function dateInputBoundary(value, timezoneOffsetMinutes, end = false) {
+  const match = String(value || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return new Date(Number.NaN);
+  const [, year, month, day] = match.map(Number);
+  const utc = Date.UTC(year, month - 1, day, end ? 23 : 0, end ? 59 : 0, end ? 59 : 0, end ? 999 : 0);
+  return new Date(utc + timezoneOffsetMinutes * 60_000);
 }
 
 export function parseDateRange(query = {}) {
   const range = String(query.range || 'month');
   const now = new Date();
+  const rawOffset = Number(query.tzOffsetMinutes || 0);
+  const timezoneOffsetMinutes = Number.isFinite(rawOffset)
+    ? Math.max(-840, Math.min(840, rawOffset))
+    : 0;
   let from;
-  let to = endOfDay(now);
+  let to = endOfDay(now, timezoneOffsetMinutes);
 
   if (range === 'today') {
-    from = startOfDay(now);
+    from = startOfDay(now, timezoneOffsetMinutes);
   } else if (range === 'week') {
-    from = startOfDay(now);
-    from.setDate(from.getDate() - 6);
+    from = startOfDay(now, timezoneOffsetMinutes);
+    from = new Date(from.getTime() - 6 * 24 * 60 * 60 * 1000);
   } else if (range === 'custom') {
-    from = query.from ? startOfDay(new Date(query.from)) : startOfDay(now);
-    to = query.to ? endOfDay(new Date(query.to)) : endOfDay(now);
+    from = query.from
+      ? dateInputBoundary(query.from, timezoneOffsetMinutes, false)
+      : startOfDay(now, timezoneOffsetMinutes);
+    to = query.to
+      ? dateInputBoundary(query.to, timezoneOffsetMinutes, true)
+      : endOfDay(now, timezoneOffsetMinutes);
   } else if (range === 'all') {
     from = new Date('2020-01-01T00:00:00.000Z');
   } else {
-    from = startOfDay(now);
-    from.setDate(from.getDate() - 29);
+    from = startOfDay(now, timezoneOffsetMinutes);
+    from = new Date(from.getTime() - 29 * 24 * 60 * 60 * 1000);
   }
 
-  if (Number.isNaN(from.getTime())) from = startOfDay(now);
-  if (Number.isNaN(to.getTime())) to = endOfDay(now);
+  if (Number.isNaN(from.getTime())) from = startOfDay(now, timezoneOffsetMinutes);
+  if (Number.isNaN(to.getTime())) to = endOfDay(now, timezoneOffsetMinutes);
 
   return {
     range,
     from: from.toISOString(),
-    to: to.toISOString()
+    to: to.toISOString(),
+    timezoneOffsetMinutes
   };
 }
 

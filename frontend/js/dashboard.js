@@ -5,8 +5,8 @@ if (!user) location.href = '/login';
 if (user?.role === 'admin') document.querySelector('[data-admin-link]')?.classList.remove('hidden');
 
 document.querySelector('[data-user-initials]').textContent = (user?.name || 'TL').split(' ').map(x => x[0]).slice(0,2).join('').toUpperCase();
-document.querySelector('[data-logout]')?.addEventListener('click', () => {
-  TrueLeadAPI.clearSession();
+document.querySelector('[data-logout]')?.addEventListener('click', async () => {
+  await TrueLeadAPI.logout();
   location.href = '/login';
 });
 
@@ -15,6 +15,7 @@ let state = {
   clients: [],
   projects: [],
   leads: [],
+  conversionJobs: [],
   purchases: [],
   whatsapp: null,
   whatsappSessions: [],
@@ -33,6 +34,7 @@ function setTab(tab) {
     clients: 'Clientes',
     projects: 'Proyectos',
     leads: 'Leads reales',
+    meta: 'Meta CAPI',
     purchases: 'Comprobantes',
     whatsapp: 'WhatsApp',
     billing: 'Mi plan'
@@ -45,6 +47,7 @@ document.querySelectorAll('[data-tab-shortcut]').forEach(btn => btn.addEventList
 function rangeQuery() {
   const params = new URLSearchParams();
   params.set('range', state.range.range || 'month');
+  params.set('tzOffsetMinutes', String(new Date().getTimezoneOffset()));
   if (state.range.range === 'custom') {
     if (state.range.from) params.set('from', state.range.from);
     if (state.range.to) params.set('to', state.range.to);
@@ -54,6 +57,10 @@ function rangeQuery() {
 
 function clientName(id) {
   return state.clients.find(c => c.id === id)?.name || 'Sin cliente';
+}
+
+function projectCurrency(projectId) {
+  return state.projects.find(project => project.id === projectId)?.metaCurrency || 'ARS';
 }
 
 function sessionLabel(session) {
@@ -95,6 +102,10 @@ function isFreePlan() {
 }
 
 function paidPlanRequiredMessage(action = 'usar esta función') {
+  const agency = state.dashboard?.agency || user.agency || {};
+  if (agency.status === 'expired' || agency.planStatus === 'expired') {
+    return `Tu plan venció. Reactivalo para ${action}.`;
+  }
   return `Tu cuenta Free es solo vista previa. Para ${action}, necesitás activar Starter o superior.`;
 }
 
@@ -157,11 +168,14 @@ function renderMetrics() {
   set('totalIncomingMessages', metrics.totalIncomingMessages ?? 0);
   set('paymentProofs', metrics.paymentProofs ?? 0);
   set('salesConversionRate', `${metrics.salesConversionRate ?? 0}%`);
+  set('metaSent', metrics.metaSent ?? metrics.sentToMeta ?? 0);
 
   const conv = document.querySelector('[data-metric="conversionRate"]');
-  if (conv) conv.textContent = `${metrics.leadConversionRate ?? metrics.conversionRate ?? 0}% confirmación`;
+  if (conv) conv.textContent = `${metrics.leadConversionRate ?? metrics.conversionRate ?? 0}% landing · ${metrics.directConfirmed ?? 0} directos`;
   const confirmedPurchasesEl = document.querySelector('[data-metric="purchasesConfirmed"]');
   if (confirmedPurchasesEl) confirmedPurchasesEl.textContent = `${metrics.purchasesConfirmed ?? 0} compras validadas`;
+  const queueSummary = document.querySelector('[data-metric="metaQueueSummary"]');
+  if (queueSummary) queueSummary.textContent = `${metrics.metaQueued ?? 0} en cola · ${metrics.metaFailed ?? 0} con error`;
 
   const agency = state.dashboard?.agency || user.agency || {};
   const plan = state.dashboard?.plan || {};
@@ -171,8 +185,10 @@ function renderMetrics() {
 
   const phonePolicy = document.querySelector('[data-phone-policy]');
   if (phonePolicy) {
-    phonePolicy.textContent = isFreePlan()
-      ? 'Estás en Free: podés ver el panel, pero para crear clientes, proyectos, vincular WhatsApp y medir leads reales necesitás Starter o superior.'
+    phonePolicy.textContent = agency.status === 'expired'
+      ? 'Tu plan venció: conservás acceso de lectura al panel, pero las integraciones y cambios quedan bloqueados hasta reactivarlo.'
+      : isFreePlan()
+        ? 'Estás en Free: podés ver el panel, pero para crear clientes, proyectos, vincular WhatsApp y medir leads reales necesitás Starter o superior.'
       : 'Los teléfonos de leads son editables manualmente para evitar LID de WhatsApp. La exportación usa el número cargado/corregido.';
   }
 
@@ -239,14 +255,14 @@ function renderBilling() {
   set('[data-billing-expiry]', TLUtils.formatDate(agency.expiresAt));
   set('[data-billing-clients]', `${metrics.clients || 0} / ${plan.clientsLimit ?? '∞'}`);
   set('[data-billing-projects]', `${metrics.projects || 0} / ${plan.projectsLimit ?? '∞'}`);
-  set('[data-billing-whatsapp]', `${state.whatsappSessions.length || 0} / ${plan.whatsappLimit ?? '∞'}`);
+  set('[data-billing-whatsapp]', `${state.dashboard?.usage?.whatsappConnections ?? state.whatsappSessions.length ?? 0} / ${plan.whatsappLimit ?? '∞'}`);
   set('[data-billing-leads]', `${metrics.confirmed || 0} leads reales`);
 
   const features = document.querySelector('[data-billing-features]');
   if (features) {
     features.innerHTML = (plan.features || []).map(feature => `
       <article class="soft client-card">
-        <strong>${feature}</strong>
+        <strong>${escapeHtml(feature)}</strong>
         <p>Incluido en tu plan actual.</p>
       </article>
     `).join('');
@@ -279,7 +295,7 @@ function renderLeads() {
 
 function renderClientSelects() {
   const options = state.clients.length
-    ? state.clients.map(c => `<option value="${c.id}">${c.name}</option>`).join('')
+    ? state.clients.map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`).join('')
     : '<option value="">Primero creá un cliente</option>';
 
   const clientSelect = document.querySelector('[data-client-select]');
@@ -327,7 +343,7 @@ function renderWhatsappSessionSelect(selectedSessionId = '') {
   );
 
   select.innerHTML = sessions.length
-    ? sessions.map(session => `<option value="${session.id}">${escapeHtml(sessionLabel(session))} · ${escapeHtml(session.status || 'disconnected')}</option>`).join('')
+    ? sessions.map(session => `<option value="${escapeHtml(session.id)}">${escapeHtml(sessionLabel(session))} · ${escapeHtml(session.status || 'disconnected')}</option>`).join('')
     : '<option value="">Primero vinculá un WhatsApp para este cliente</option>';
 
   if (selectedSessionId) select.value = selectedSessionId;
@@ -366,11 +382,16 @@ function renderProjects() {
       <h3>${escapeHtml(p.name)}</h3>
       <p>Public ID: <strong>${escapeHtml(p.publicId)}</strong></p>
       <p>Cliente: ${escapeHtml(clientName(p.clientId))}</p>
-      <p>WhatsApp vinculado: ${escapeHtml(p.whatsappLinkedLabel || 'Sin etiqueta')} ${p.whatsappLinkedNumber ? `· ${escapeHtml(p.whatsappLinkedNumber)}` : ''}</p>
-      <p>Estado WhatsApp: <span class="tag ${TLUtils.statusClass(p.whatsappLinkedStatus)}">${escapeHtml(p.whatsappLinkedStatus || 'disconnected')}</span></p>
-      <p>Dominios autorizados:<br>${domainsDisplay(p.domain)}</p>
+      <p>Medición: <strong>${escapeHtml(p.trackingMode || 'landing')}</strong></p>
+      ${p.trackingMode === 'cloud_api'
+        ? `<p>Cloud API: WABA ${escapeHtml(p.metaWabaId || '-')} · Phone ID ${escapeHtml(p.metaPhoneNumberId || '-')}</p>`
+        : `<p>WhatsApp vinculado: ${escapeHtml(p.whatsappLinkedLabel || 'Sin etiqueta')} ${p.whatsappLinkedNumber ? `· ${escapeHtml(p.whatsappLinkedNumber)}` : ''}</p>
+           <p>Estado WhatsApp: <span class="tag ${TLUtils.statusClass(p.whatsappLinkedStatus)}">${escapeHtml(p.whatsappLinkedStatus || 'disconnected')}</span></p>
+           <p>Dominios autorizados:<br>${domainsDisplay(p.domain)}</p>`}
+      <p>Meta: ${p.metaDatasetId || p.metaPixelId ? `Dataset ${escapeHtml(p.metaDatasetId || p.metaPixelId)} · ` : ''}${p.metaCapiConfigured ? '<span class="tag green">CAPI configurada</span>' : '<span class="tag yellow">Sin CAPI</span>'}</p>
       <span class="status ${p.status === 'active' ? 'active' : 'pending'}">${escapeHtml(p.status || 'active')}</span>
-      <textarea rows="10" readonly style="margin-top:12px">${sdkSnippet(p)}</textarea>
+      ${p.trackingMode !== 'landing' ? `<div class="notice subtle" style="margin-top:12px">Cloud API · Phone Number ID ${escapeHtml(p.metaPhoneNumberId || 'pendiente')}</div>` : ''}
+      ${p.trackingMode !== 'cloud_api' ? `<textarea rows="10" readonly style="margin-top:12px">${sdkSnippet(p)}</textarea>` : ''}
       <div class="actions" style="margin-top:14px">
         <button class="btn btn-secondary btn-small" data-edit-project="${p.id}">Editar</button>
         <button class="btn btn-danger btn-small" data-delete-project="${p.id}">Eliminar</button>
@@ -389,19 +410,29 @@ function renderProjects() {
 
 function purchaseRow(purchase) {
   const status = purchase.status || 'proof_received';
+  const amount = Number(purchase.value || 0) > 0
+    ? `${escapeHtml(purchase.currency || 'ARS')} ${Number(purchase.value).toLocaleString('es-AR')}`
+    : '-';
+  const actions = status === 'proof_received'
+    ? `<button class="btn btn-primary btn-small" data-purchase-confirm="${escapeHtml(purchase.id)}">Validar compra</button>
+       <button class="btn btn-danger btn-small" data-purchase-reject="${escapeHtml(purchase.id)}">Rechazar</button>`
+    : status === 'purchase_confirmed' && Number(purchase.value || 0) <= 0
+      ? `<button class="btn btn-secondary btn-small" data-purchase-confirm="${escapeHtml(purchase.id)}">Agregar importe</button>`
+      : '<span class="muted">Sin acciones pendientes</span>';
   return `
     <tr>
-      <td><strong>${purchase.code || '-'}</strong></td>
-      <td>${purchase.client || '-'}</td>
-      <td>${purchase.project || '-'}</td>
-      <td>${purchase.proofType || purchase.mimeType || '-'}</td>
-      <td><span class="tag ${TLUtils.statusClass(status)}">${status}</span></td>
+      <td><strong>${escapeHtml(purchase.code || '-')}</strong></td>
+      <td>${escapeHtml(purchase.client || '-')}</td>
+      <td>${escapeHtml(purchase.project || '-')}</td>
+      <td>${escapeHtml(purchase.proofType || purchase.mimeType || '-')}</td>
+      <td>${amount}</td>
+      <td><span class="tag ${TLUtils.statusClass(status)}">${escapeHtml(status)}</span></td>
+      <td><span class="tag ${TLUtils.statusClass(purchase.metaStatus)}">${escapeHtml(purchase.metaStatus || '-')}</span></td>
       <td><strong>${escapeHtml(purchase.phoneDisplay || (purchase.whatsappFromLast4 ? `••••${purchase.whatsappFromLast4}` : '-'))}</strong></td>
       <td>${TLUtils.formatDate(purchase.receivedAt || purchase.createdAt)}</td>
       <td>
         <div class="actions">
-          <button class="btn btn-primary btn-small" data-purchase-confirm="${purchase.id}">Validar compra</button>
-          <button class="btn btn-danger btn-small" data-purchase-reject="${purchase.id}">Rechazar</button>
+          ${actions}
         </div>
       </td>
     </tr>
@@ -414,7 +445,7 @@ function renderPurchases() {
 
   body.innerHTML = state.purchases.length
     ? state.purchases.map(purchaseRow).join('')
-    : '<tr><td colspan="8">Todavía no hay comprobantes recibidos en este período.</td></tr>';
+    : '<tr><td colspan="10">Todavía no hay comprobantes recibidos en este período.</td></tr>';
 
   body.querySelectorAll('[data-purchase-confirm]').forEach((button) => {
     button.addEventListener('click', () => updatePurchase(button.dataset.purchaseConfirm, 'purchase_confirmed'));
@@ -422,6 +453,42 @@ function renderPurchases() {
 
   body.querySelectorAll('[data-purchase-reject]').forEach((button) => {
     button.addEventListener('click', () => updatePurchase(button.dataset.purchaseReject, 'rejected'));
+  });
+}
+
+function renderConversionJobs() {
+  const body = document.querySelector('[data-meta-jobs-table]');
+  if (!body) return;
+  body.innerHTML = state.conversionJobs.length
+    ? state.conversionJobs.map((job) => `
+      <tr>
+        <td><strong>${escapeHtml(job.eventName || '-')}</strong></td>
+        <td>${escapeHtml(job.code || '-')}</td>
+        <td>${escapeHtml(job.project || '-')}</td>
+        <td><span class="tag ${TLUtils.statusClass(job.status)}">${escapeHtml(job.status || '-')}</span></td>
+        <td>${Number(job.attempts || 0)}</td>
+        <td>${escapeHtml(job.lastError || '-')}</td>
+        <td>${TLUtils.formatDate(job.sentAt || job.createdAt)}</td>
+        <td>${['failed', 'skipped'].includes(job.status)
+          ? `<button class="btn btn-secondary btn-small" data-retry-meta="${escapeHtml(job.id)}">Reintentar</button>`
+          : '<span class="muted">—</span>'}</td>
+      </tr>
+    `).join('')
+    : '<tr><td colspan="8">Todavía no hay eventos CAPI en este período.</td></tr>';
+
+  body.querySelectorAll('[data-retry-meta]').forEach((button) => {
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      try {
+        await TrueLeadAPI.post(`/api/agency/conversion-jobs/${button.dataset.retryMeta}/retry`, {});
+        TLUtils.showMessage(messageBox, 'Evento encolado nuevamente.', 'success');
+        await loadAll();
+      } catch (error) {
+        TLUtils.showMessage(messageBox, error.message, 'error');
+      } finally {
+        button.disabled = false;
+      }
+    });
   });
 }
 
@@ -507,17 +574,17 @@ function renderWhatsappSessions() {
       <article class="soft client-card">
         <div class="panel-head">
           <div>
-            <h3>${session.label || 'WhatsApp'}</h3>
-            <p>${session.client || clientName(session.clientId)}</p>
+            <h3>${escapeHtml(session.label || 'WhatsApp')}</h3>
+            <p>${escapeHtml(session.client || clientName(session.clientId))}</p>
           </div>
-          <span class="tag ${TLUtils.statusClass(session.status)}">${session.status || 'disconnected'}</span>
+          <span class="tag ${TLUtils.statusClass(session.status)}">${escapeHtml(session.status || 'disconnected')}</span>
         </div>
-        <p>Número: ${session.number || 'Pendiente de vincular'}</p>
+        <p>Número: ${escapeHtml(session.number || 'Pendiente de vincular')}</p>
         <p>Última actividad: ${TLUtils.formatDate(session.lastActivityAt || session.updatedAt)}</p>
-        ${session.lastError ? `<p class="muted">Error: ${session.lastError}</p>` : ''}
+        ${session.lastError ? `<p class="muted">Error: ${escapeHtml(session.lastError)}</p>` : ''}
         <div class="actions">
-          <button class="btn btn-primary btn-small" ${planCapabilities().canConnectWhatsapp ? `data-session-qr="${session.id}"` : 'disabled title="Disponible desde Starter"'}>Generar QR / Reconectar</button>
-          <button class="btn btn-danger btn-small" data-session-disconnect="${session.id}">Desvincular</button>
+          <button class="btn btn-primary btn-small" ${planCapabilities().canConnectWhatsapp ? `data-session-qr="${escapeHtml(session.id)}"` : 'disabled title="Disponible desde Starter"'}>Generar QR / Reconectar</button>
+          <button class="btn btn-danger btn-small" data-session-disconnect="${escapeHtml(session.id)}">Desvincular</button>
         </div>
       </article>
     `).join('')
@@ -535,11 +602,12 @@ function renderWhatsappSessions() {
 async function loadAll() {
   const query = rangeQuery();
   try {
-    const [dashboard, clients, projects, leads, purchases, whatsapp] = await Promise.all([
+    const [dashboard, clients, projects, leads, conversionJobs, purchases, whatsapp] = await Promise.all([
       TrueLeadAPI.get(`/api/agency/dashboard?${query}`),
       TrueLeadAPI.get('/api/agency/clients'),
       TrueLeadAPI.get('/api/agency/projects'),
       TrueLeadAPI.get(`/api/agency/preleads?${query}`),
+      TrueLeadAPI.get(`/api/agency/conversion-jobs?${query}`),
       TrueLeadAPI.get(`/api/agency/purchases?${query}`),
       TrueLeadAPI.get('/api/whatsapp/sessions')
     ]);
@@ -547,6 +615,7 @@ async function loadAll() {
     state.clients = clients.clients || [];
     state.projects = projects.projects || [];
     state.leads = leads.leads || [];
+    state.conversionJobs = conversionJobs.jobs || [];
     state.purchases = purchases.purchases || [];
     state.whatsappSessions = whatsapp.sessions || [];
     state.whatsapp = chooseActiveWhatsapp();
@@ -555,6 +624,7 @@ async function loadAll() {
     renderLeads();
     renderClients();
     renderProjects();
+    renderConversionJobs();
     renderPurchases();
     renderWhatsapp();
   } catch (error) {
@@ -572,20 +642,23 @@ async function refreshLiveData() {
   liveRefreshRunning = true;
   const query = rangeQuery();
   try {
-    const [dashboard, leads, purchases, whatsapp] = await Promise.all([
+    const [dashboard, leads, conversionJobs, purchases, whatsapp] = await Promise.all([
       TrueLeadAPI.get(`/api/agency/dashboard?${query}`),
       TrueLeadAPI.get(`/api/agency/preleads?${query}`),
+      TrueLeadAPI.get(`/api/agency/conversion-jobs?${query}`),
       TrueLeadAPI.get(`/api/agency/purchases?${query}`),
       TrueLeadAPI.get('/api/whatsapp/sessions')
     ]);
     state.dashboard = dashboard;
     state.leads = leads.leads || [];
+    state.conversionJobs = conversionJobs.jobs || [];
     state.purchases = purchases.purchases || [];
     state.whatsappSessions = whatsapp.sessions || [];
     state.whatsapp = chooseActiveWhatsapp();
     renderMetrics();
     renderBilling();
     renderLeads();
+    renderConversionJobs();
     renderPurchases();
     renderWhatsapp();
   } catch (error) {
@@ -597,12 +670,30 @@ async function refreshLiveData() {
 
 
 async function updatePurchase(id, status) {
-  const notes = status === 'purchase_confirmed'
-    ? 'Compra validada desde panel agencia.'
-    : prompt('Motivo / nota:', 'Comprobante rechazado') || '';
+  let value = 0;
+  let currency = 'ARS';
+  let notes = 'Compra validada desde panel agencia.';
+
+  if (status === 'purchase_confirmed') {
+    const purchase = state.purchases.find((item) => item.id === id);
+    const amountInput = prompt('Monto de la compra (0 valida solo en TrueLead y no envía Purchase a Meta):', String(purchase?.value || 0));
+    if (amountInput === null) return;
+    value = Number(String(amountInput).replace(',', '.'));
+    if (!Number.isFinite(value) || value < 0) {
+      return TLUtils.showMessage(messageBox, 'Ingresá un monto válido, igual o mayor que 0.', 'error');
+    }
+    const currencyInput = prompt('Moneda ISO de 3 letras:', purchase?.currency || projectCurrency(purchase?.projectId) || 'ARS');
+    if (currencyInput === null) return;
+    currency = String(currencyInput).trim().toUpperCase();
+    if (!/^[A-Z]{3}$/.test(currency)) {
+      return TLUtils.showMessage(messageBox, 'Ingresá una moneda ISO válida, por ejemplo ARS o USD.', 'error');
+    }
+  } else {
+    notes = prompt('Motivo / nota:', 'Comprobante rechazado') || '';
+  }
 
   try {
-    await TrueLeadAPI.patch(`/api/agency/purchases/${id}/status`, { status, notes });
+    await TrueLeadAPI.patch(`/api/agency/purchases/${id}/status`, { status, notes, value, currency });
     TLUtils.showMessage(messageBox, status === 'purchase_confirmed' ? 'Compra validada correctamente.' : 'Comprobante actualizado.', 'success');
     await loadAll();
   } catch (error) {
@@ -650,15 +741,36 @@ function openProjectModal(projectId = '') {
     renderWhatsappSessionSelect(project.whatsappSessionId);
     setField(form, 'whatsappSessionId', project.whatsappSessionId);
     setField(form, 'name', project.name);
+    setField(form, 'trackingMode', project.trackingMode || 'landing');
     setField(form, 'domain', project.domain);
-    setField(form, 'metaPixelId', project.metaPixelId);
+    setField(form, 'metaDatasetId', project.metaDatasetId || project.metaPixelId);
+    setField(form, 'metaCurrency', project.metaCurrency || 'ARS');
+    setField(form, 'metaWabaId', project.metaWabaId || '');
+    setField(form, 'metaPhoneNumberId', project.metaPhoneNumberId || '');
+    setField(form, 'metaAdIds', project.metaAdIds || '');
     setField(form, 'metaTestEventCode', project.metaTestEventCode);
     setField(form, 'metaCapiToken', '');
   } else {
     renderWhatsappSessionSelect();
   }
 
+  updateProjectModeFields();
+
   modal.classList.add('open');
+}
+
+function updateProjectModeFields() {
+  const mode = document.querySelector('[data-project-form] [data-tracking-mode]')?.value || 'landing';
+  const needsLanding = mode === 'landing' || mode === 'hybrid';
+  const needsCloud = mode === 'cloud_api' || mode === 'hybrid';
+  document.querySelector('[data-landing-config]')?.classList.toggle('hidden', !needsLanding);
+  document.querySelector('[data-cloud-config]')?.classList.toggle('hidden', !needsCloud);
+  const sessionSelect = document.querySelector('[data-whatsapp-session-select]');
+  if (sessionSelect) sessionSelect.required = needsLanding;
+  for (const name of ['metaWabaId', 'metaPhoneNumberId']) {
+    const field = document.querySelector(`[data-project-form] [name="${name}"]`);
+    if (field) field.required = needsCloud;
+  }
 }
 
 async function deleteClient(clientId) {
@@ -713,6 +825,7 @@ document.querySelectorAll('[data-close-modal]').forEach(btn => btn.addEventListe
 }));
 
 document.querySelector('[data-client-select]')?.addEventListener('change', renderWhatsappSessionSelect);
+document.querySelector('[data-tracking-mode]')?.addEventListener('change', updateProjectModeFields);
 
 document.querySelector('[data-client-form]')?.addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -749,7 +862,7 @@ document.querySelector('[data-project-form]')?.addEventListener('submit', async 
       TLUtils.showMessage(messageBox, 'Proyecto actualizado correctamente.', 'success');
     } else {
       await TrueLeadAPI.post('/api/agency/projects', payload);
-      TLUtils.showMessage(messageBox, 'Proyecto creado correctamente con WhatsApp vinculado.', 'success');
+      TLUtils.showMessage(messageBox, 'Proyecto creado correctamente.', 'success');
     }
     event.target.reset();
     event.target.dataset.editId = '';
@@ -880,6 +993,7 @@ async function downloadLeadExport(format) {
   const mode = form?.elements?.mode?.value || 'full';
   const params = new URLSearchParams();
   params.set('range', state.range.range || 'month');
+  params.set('tzOffsetMinutes', String(new Date().getTimezoneOffset()));
   if (state.range.range === 'custom') {
     if (state.range.from) params.set('from', state.range.from);
     if (state.range.to) params.set('to', state.range.to);
@@ -889,9 +1003,7 @@ async function downloadLeadExport(format) {
 
   try {
     const response = await fetch(TrueLeadAPI.buildUrl(`/api/agency/exports/leads?${params.toString()}`), {
-      headers: {
-        Authorization: `Bearer ${TrueLeadAPI.token()}`
-      }
+      credentials: 'include'
     });
 
     if (!response.ok) {
@@ -941,7 +1053,7 @@ updateRangeVisibility();
 
 loadAll();
 
-setInterval(refreshLiveData, 3000);
+setInterval(refreshLiveData, 10_000);
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) refreshLiveData();
 });

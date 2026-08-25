@@ -6,12 +6,21 @@ if (!user) location.href = '/admin-login';
 if (user?.role !== 'admin') location.href = '/panel';
 
 document.querySelector('[data-admin-name]').textContent = user.name || 'Admin';
-document.querySelector('[data-logout]')?.addEventListener('click', () => {
-  TrueLeadAPI.clearSession();
+document.querySelector('[data-logout]')?.addEventListener('click', async () => {
+  await TrueLeadAPI.logout();
   location.href = '/admin-login';
 });
 
 let adminState = { overview: null, agencies: [], pricing: null };
+
+function escapeHtml(value = '') {
+  return String(value ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#039;');
+}
 
 function setAdminTab(tab) {
   document.querySelectorAll('[data-admin-tab]').forEach(btn => btn.classList.toggle('active', btn.dataset.adminTab === tab));
@@ -30,8 +39,8 @@ function renderOverview() {
   document.querySelector('[data-admin-events]').innerHTML = events.length
     ? events.map(ev => `
       <article class="soft client-card">
-        <strong>${ev.type}</strong>
-        <p>${ev.message}</p>
+        <strong>${escapeHtml(ev.type)}</strong>
+        <p>${escapeHtml(ev.message)}</p>
         <small>${TLUtils.formatDate(ev.createdAt)}</small>
       </article>
     `).join('')
@@ -43,11 +52,11 @@ function renderAgencies() {
   body.innerHTML = adminState.agencies.length ? adminState.agencies.map(a => `
     <tr>
       <td>
-        <strong>${a.name}</strong><br>
-        <small>${(a.users || []).map(u => u.email).join(', ') || '-'}</small>
+        <strong>${escapeHtml(a.name)}</strong><br>
+        <small>${escapeHtml((a.users || []).map(u => u.email).join(', ') || '-')}</small>
       </td>
-      <td><span class="tag ${TLUtils.statusClass(a.status)}">${a.status}</span></td>
-      <td>${a.plan || '-'}</td>
+      <td><span class="tag ${TLUtils.statusClass(a.status)}">${escapeHtml(a.status)}</span></td>
+      <td>${escapeHtml(a.plan || '-')}</td>
       <td>${(a.users || []).length}</td>
       <td>${a.projectsCount || 0}</td>
       <td>
@@ -57,11 +66,11 @@ function renderAgencies() {
       <td>${TLUtils.formatDate(a.expiresAt)}</td>
       <td>
         <div class="actions">
-          <button class="btn btn-primary btn-small" data-activate="${a.id}">Activar</button>
-          <button class="btn btn-secondary btn-small" data-change-plan="${a.id}">Plan</button>
-          <button class="btn btn-secondary btn-small" data-payment="${a.id}">Pago</button>
-          <button class="btn btn-danger btn-small" data-suspend="${a.id}">Suspender</button>
-          <button class="btn btn-danger btn-small" data-clear-history="${a.id}">Borrar historial</button>
+          <button class="btn btn-primary btn-small" data-activate="${escapeHtml(a.id)}">Activar</button>
+          <button class="btn btn-secondary btn-small" data-change-plan="${escapeHtml(a.id)}">Plan</button>
+          <button class="btn btn-secondary btn-small" data-payment="${escapeHtml(a.id)}">Pago</button>
+          <button class="btn btn-danger btn-small" data-suspend="${escapeHtml(a.id)}">Suspender</button>
+          <button class="btn btn-danger btn-small" data-clear-history="${escapeHtml(a.id)}">Borrar historial</button>
         </div>
       </td>
     </tr>
@@ -83,16 +92,16 @@ function renderPayments() {
   const body = document.querySelector('[data-payments-table]');
   body.innerHTML = payments.length ? payments.map(p => `
     <tr>
-      <td>${p.agencyName}</td>
-      <td>${p.plan || '-'}</td>
-      <td>${p.currency || 'ARS'} ${Number(p.amount || 0).toLocaleString('es-AR')}</td>
-      <td><span class="tag ${TLUtils.statusClass(p.status)}">${p.status}</span></td>
-      <td>${p.method || 'manual'}</td>
+      <td>${escapeHtml(p.agencyName)}</td>
+      <td>${escapeHtml(p.plan || '-')}</td>
+      <td>${escapeHtml(p.currency || 'ARS')} ${Number(p.amount || 0).toLocaleString('es-AR')}</td>
+      <td><span class="tag ${TLUtils.statusClass(p.status)}">${escapeHtml(p.status)}</span></td>
+      <td>${escapeHtml(p.method || 'manual')}</td>
       <td>${TLUtils.formatDate(p.createdAt)}</td>
       <td>
         <div class="actions">
-          <button class="btn btn-primary btn-small" data-approve-payment="${p.id}">Aprobar</button>
-          <button class="btn btn-danger btn-small" data-reject-payment="${p.id}">Rechazar</button>
+          <button class="btn btn-primary btn-small" data-approve-payment="${escapeHtml(p.id)}">Aprobar</button>
+          <button class="btn btn-danger btn-small" data-reject-payment="${escapeHtml(p.id)}">Rechazar</button>
         </div>
       </td>
     </tr>
@@ -112,12 +121,12 @@ function renderPricing() {
 
   grid.innerHTML = pricing.plans.map(plan => `
     <article class="card price-card ${plan.featured ? 'featured' : ''}">
-      <span class="pill">${plan.name}</span>
-      <h3>${plan.title}</h3>
-      <strong class="price">${plan.displayPrice}${plan.displaySuffix ? `<span>${plan.displaySuffix}</span>` : ''}</strong>
+      <span class="pill">${escapeHtml(plan.name)}</span>
+      <h3>${escapeHtml(plan.title)}</h3>
+      <strong class="price">${escapeHtml(plan.displayPrice)}${plan.displaySuffix ? `<span>${escapeHtml(plan.displaySuffix)}</span>` : ''}</strong>
       <p class="muted">USD base: ${plan.usdMonthly == null ? 'Consultar' : `USD ${plan.usdMonthly}`}</p>
       <p class="muted">ARS calculado: ${plan.arsMonthly == null ? 'Consultar' : `$${Number(plan.arsMonthly).toLocaleString('es-AR')}`}</p>
-      <ul>${plan.features.map(f => `<li>${f}</li>`).join('')}</ul>
+      <ul>${plan.features.map(f => `<li>${escapeHtml(f)}</li>`).join('')}</ul>
     </article>
   `).join('');
 }

@@ -10,6 +10,18 @@ export const adminRouter = express.Router();
 
 adminRouter.use(requireAuth, requireAdmin);
 
+function normalizeDate(value, fallback = null) {
+  const date = new Date(value || fallback || '');
+  return Number.isNaN(date.getTime()) ? '' : date.toISOString();
+}
+
+function requestedPlan(value) {
+  const requested = cleanString(value, 40).toLowerCase();
+  const plan = getPlanById(requested);
+  const valid = plan.id !== 'free' || requested === 'free';
+  return valid ? plan : null;
+}
+
 function publicUser(user) {
   const { passwordHash, ...safe } = user;
   return safe;
@@ -97,17 +109,35 @@ adminRouter.post('/agencies/:id/payments', async (req, res) => {
   const agency = db.data.agencies.find((a) => a.id === req.params.id);
   if (!agency) return res.status(404).json({ error: 'Agencia no encontrada.' });
 
+  const amount = Number(req.body.amount || 0);
+  const plan = requestedPlan(req.body.plan || agency.plan || 'pro');
+  const periodStart = normalizeDate(req.body.periodStart, nowIso());
+  const periodEnd = normalizeDate(req.body.periodEnd, addDays(new Date(), 30));
+  const paymentStatus = cleanString(req.body.status || 'pending', 30);
+  if (!Number.isFinite(amount) || amount < 0 || amount > 1_000_000_000_000) {
+    return res.status(400).json({ error: 'Monto de pago inválido.' });
+  }
+  if (!plan) return res.status(400).json({ error: 'Plan inválido.' });
+  if (!['pending', 'approved', 'rejected'].includes(paymentStatus)) {
+    return res.status(400).json({ error: 'Estado de pago inválido.' });
+  }
+  if (!periodStart || !periodEnd || new Date(periodEnd) <= new Date(periodStart)) {
+    return res.status(400).json({ error: 'El período del pago es inválido.' });
+  }
+
   const payment = await db.insert('payments', {
     id: nanoid(12),
     agencyId: agency.id,
-    amount: Number(req.body.amount || 0),
-    currency: cleanString(req.body.currency || 'ARS', 10),
-    plan: cleanString(req.body.plan || agency.plan || 'pro', 50),
-    status: cleanString(req.body.status || 'pending', 30),
+    amount,
+    currency: /^[A-Z]{3}$/.test(cleanString(req.body.currency || 'ARS', 10).toUpperCase())
+      ? cleanString(req.body.currency || 'ARS', 10).toUpperCase()
+      : 'ARS',
+    plan: plan.id,
+    status: paymentStatus,
     method: cleanString(req.body.method || 'manual', 60),
     notes: cleanString(req.body.notes, 1000),
-    periodStart: req.body.periodStart || nowIso(),
-    periodEnd: req.body.periodEnd || addDays(new Date(), 30),
+    periodStart,
+    periodEnd,
     createdAt: nowIso()
   });
 
@@ -160,9 +190,10 @@ adminRouter.patch('/agencies/:id/plan', async (req, res) => {
   const agency = db.data.agencies.find((a) => a.id === req.params.id);
   if (!agency) return res.status(404).json({ error: 'Agencia no encontrada.' });
 
-  const planId = cleanString(req.body.plan || agency.plan || 'starter', 40);
-  const plan = getPlanById(planId);
-  const expiresAt = cleanString(req.body.expiresAt || agency.expiresAt || addDays(new Date(), 30), 80);
+  const plan = requestedPlan(req.body.plan || agency.plan || 'starter');
+  if (!plan) return res.status(400).json({ error: 'Plan inválido.' });
+  const expiresAt = normalizeDate(req.body.expiresAt, agency.expiresAt || addDays(new Date(), 30));
+  if (plan.id !== 'free' && !expiresAt) return res.status(400).json({ error: 'Vencimiento inválido.' });
   const planStatus = cleanString(req.body.planStatus || agency.planStatus || 'active', 60);
 
   const updated = await db.update('agencies', agency.id, {
@@ -204,7 +235,8 @@ adminRouter.delete('/agencies/:id/history', async (req, res) => {
     whatsappMessages: db.data.whatsappMessages.filter((item) => item.agencyId === agency.id).length,
     purchases: db.data.purchases.filter((item) => item.agencyId === agency.id).length,
     events: db.data.events.filter((item) => item.agencyId === agency.id).length,
-    whatsappContacts: (db.data.whatsappContacts || []).filter((item) => item.agencyId === agency.id).length
+    whatsappContacts: (db.data.whatsappContacts || []).filter((item) => item.agencyId === agency.id).length,
+    conversionJobs: (db.data.conversionJobs || []).filter((item) => item.agencyId === agency.id).length
   };
 
   db.data.preleads = db.data.preleads.filter((item) => item.agencyId !== agency.id);
@@ -213,6 +245,9 @@ adminRouter.delete('/agencies/:id/history', async (req, res) => {
   db.data.events = db.data.events.filter((item) => item.agencyId !== agency.id);
   if (Array.isArray(db.data.whatsappContacts)) {
     db.data.whatsappContacts = db.data.whatsappContacts.filter((item) => item.agencyId !== agency.id);
+  }
+  if (Array.isArray(db.data.conversionJobs)) {
+    db.data.conversionJobs = db.data.conversionJobs.filter((item) => item.agencyId !== agency.id);
   }
 
   db.data.events.push({

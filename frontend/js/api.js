@@ -67,21 +67,27 @@ function getTrueLeadCookie(name) {
   return document.cookie.split(';').map(item => item.trim()).find(item => item.startsWith(prefix))?.slice(prefix.length) || '';
 }
 
+function decodeTrueLeadCookie(value) {
+  try { return decodeURIComponent(value || ''); } catch { return ''; }
+}
+
 const TrueLeadAPI = {
   apiBase: API_BASE,
   token() {
+    // Compatibilidad de una sola migración con sesiones anteriores. Las nuevas
+    // sesiones usan una cookie HttpOnly que JavaScript no puede leer.
     return localStorage.getItem('tl_token') || '';
   },
   user() {
     try { return JSON.parse(localStorage.getItem('tl_user') || 'null'); } catch { return null; }
   },
   setSession(token, user) {
-    localStorage.setItem('tl_token', token);
+    localStorage.removeItem('tl_token');
     localStorage.setItem('tl_user', JSON.stringify(user));
     setTrueLeadCookie('tl_logged_in', '1');
     setTrueLeadCookie('tl_role', user?.role || 'agency');
-    setTrueLeadCookie('tl_name', user?.name || user?.agency?.name || 'TrueLead');
     setTrueLeadCookie('tl_plan', user?.agency?.plan || user?.plan || '');
+    clearTrueLeadCookie('tl_name');
   },
   clearSession() {
     localStorage.removeItem('tl_token');
@@ -91,12 +97,18 @@ const TrueLeadAPI = {
     clearTrueLeadCookie('tl_name');
     clearTrueLeadCookie('tl_plan');
   },
+  async logout() {
+    try {
+      await this.post('/api/auth/logout', {});
+    } catch {}
+    this.clearSession();
+  },
   sessionHint() {
     return {
       loggedIn: getTrueLeadCookie('tl_logged_in') === '1',
-      role: decodeURIComponent(getTrueLeadCookie('tl_role') || 'agency'),
-      name: decodeURIComponent(getTrueLeadCookie('tl_name') || ''),
-      plan: decodeURIComponent(getTrueLeadCookie('tl_plan') || '')
+      role: decodeTrueLeadCookie(getTrueLeadCookie('tl_role')) || 'agency',
+      name: decodeTrueLeadCookie(getTrueLeadCookie('tl_name')),
+      plan: decodeTrueLeadCookie(getTrueLeadCookie('tl_plan'))
     };
   },
   isMarketingHost: trueLeadIsMarketingHost,
@@ -115,9 +127,14 @@ const TrueLeadAPI = {
     };
     const token = this.token();
     if (token) headers.Authorization = `Bearer ${token}`;
+    const csrf = decodeTrueLeadCookie(getTrueLeadCookie('tl_csrf'));
+    if (csrf && !['GET', 'HEAD', 'OPTIONS'].includes(String(options.method || 'GET').toUpperCase())) {
+      headers['X-CSRF-Token'] = csrf;
+    }
 
     const response = await fetch(this.buildUrl(path), {
       ...options,
+      credentials: 'include',
       headers,
       body: options.body && typeof options.body !== 'string'
         ? JSON.stringify(options.body)
@@ -126,8 +143,10 @@ const TrueLeadAPI = {
 
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
+      if (response.status === 401) this.clearSession();
       throw new Error(data.error || `Error ${response.status}`);
     }
+    if (token) localStorage.removeItem('tl_token');
     return data;
   },
   get(path) { return this.request(path); },
@@ -160,8 +179,8 @@ function formatDate(value) {
 
 function statusClass(status) {
   if (['active', 'approved', 'sent', 'confirmed', 'sent_to_meta', 'purchase_confirmed'].includes(status)) return 'green';
-  if (['pending', 'pending_email', 'pending_validation', 'trial_pending_email', 'trial', 'free', 'free_pending_email', 'skipped', 'intent', 'proof_received'].includes(status)) return 'yellow';
-  if (['suspended', 'rejected', 'error', 'duplicate'].includes(status)) return 'red';
+  if (['pending', 'pending_email', 'pending_validation', 'trial_pending_email', 'trial', 'free', 'free_pending_email', 'skipped', 'intent', 'proof_received', 'queued', 'retrying', 'processing', 'connecting'].includes(status)) return 'yellow';
+  if (['suspended', 'expired', 'rejected', 'error', 'failed', 'duplicate', 'disconnected'].includes(status)) return 'red';
   return 'gray';
 }
 

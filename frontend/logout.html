@@ -20,24 +20,6 @@
   </main>
 
   <script src="js/api.js"></script>
-  <script>
-    (function () {
-      function safeRedirectTarget(value) {
-        if (!value) return '/login';
-        try {
-          const url = new URL(value, window.location.origin);
-          const allowedHosts = new Set(['truelead.com.ar', 'www.truelead.com.ar', 'app.truelead.com.ar', window.location.hostname]);
-          return allowedHosts.has(url.hostname) ? url.href : '/login';
-        } catch (error) {
-          return '/login';
-        }
-      }
-
-      TrueLeadAPI.clearSession();
-      const params = new URLSearchParams(window.location.search);
-      const redirect = safeRedirectTarget(params.get('redirect'));
-      setTimeout(() => { window.location.href = redirect; }, 250);
-    })();
-  </script>
+  <script src="js/logout.js"></script>
 </body>
 </html>

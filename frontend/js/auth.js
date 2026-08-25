@@ -5,24 +5,18 @@ const messageBox = document.querySelector('[data-message]');
 
 async function redirectIfSessionIsActive(destination = 'client') {
   const savedUser = TrueLeadAPI.user();
-  const token = TrueLeadAPI.token();
-  if (!savedUser || !token) {
-    const hint = TrueLeadAPI.sessionHint?.() || {};
-    if (hint.loggedIn) {
-      location.href = TrueLeadAPI.panelUrl(hint.role || 'agency');
-    }
-    return;
-  }
+  const hint = TrueLeadAPI.sessionHint?.() || {};
+  if (!savedUser && !hint.loggedIn && !TrueLeadAPI.token()) return;
 
   try {
     const data = await TrueLeadAPI.get('/api/auth/me');
     const activeUser = data.user || savedUser;
-    TrueLeadAPI.setSession(token, activeUser);
+    TrueLeadAPI.setSession(null, activeUser);
 
     if (destination === 'admin') {
-      location.href = TrueLeadAPI.panelUrl(activeUser.role);
+      location.href = TrueLeadAPI.panelUrl('admin');
     } else {
-      location.href = TrueLeadAPI.panelUrl(activeUser.role);
+      location.href = TrueLeadAPI.panelUrl('agency');
     }
   } catch (error) {
     TrueLeadAPI.clearSession();
@@ -49,8 +43,8 @@ if (loginForm) {
         return;
       }
 
-      TrueLeadAPI.setSession(data.token, data.user);
-      location.href = TrueLeadAPI.panelUrl(data.user.role);
+      TrueLeadAPI.setSession(null, data.user);
+      location.href = TrueLeadAPI.panelUrl(destination === 'admin' ? 'admin' : 'agency');
     } catch (error) {
       TLUtils.showMessage(messageBox, error.message, 'error');
     }

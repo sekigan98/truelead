@@ -1,16 +1,21 @@
 {
   "name": "truelead-functional",
-  "version": "1.4.1",
-  "description": "TrueLead SaaS with clean URLs, premium dashboard UI, QR WhatsApp sessions and real lead tracking.",
+  "version": "2.0.0",
+  "description": "TrueLead SaaS for confirmed WhatsApp conversations, sales validation and resilient Meta CAPI delivery.",
   "main": "src/server.js",
   "type": "module",
   "scripts": {
     "start": "node src/server.js",
     "dev": "NODE_ENV=development node src/server.js",
-    "seed": "node src/data/seed.js"
+    "seed": "node src/data/seed.js",
+    "test": "node --test",
+    "check": "node --check src/server.js && node --test"
   },
   "engines": {
     "node": ">=20"
+  },
+  "overrides": {
+    "uuid": "^11.1.1"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
@@ -24,7 +29,8 @@
     "@whiskeysockets/baileys": "^6.7.18",
     "pino": "^9.6.0",
     "qrcode": "^1.5.4",
-    "nodemailer": "^6.9.16",
-    "xlsx": "^0.18.5"
+    "nodemailer": "^9.0.5",
+    "pg": "^8.13.1",
+    "exceljs": "^4.4.0"
   }
 }

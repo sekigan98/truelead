@@ -1,6 +1,8 @@
 (async function () {
-  const params = new URLSearchParams(location.search);
-  const token = params.get('token') || '';
+  const hashParams = new URLSearchParams(location.hash.replace(/^#/, ''));
+  const queryParams = new URLSearchParams(location.search);
+  const token = hashParams.get('token') || queryParams.get('token') || '';
+  if (token) history.replaceState(null, '', location.pathname);
   const message = document.querySelector('[data-message]');
   const title = document.querySelector('[data-verify-title]');
   const copy = document.querySelector('[data-verify-copy]');
@@ -14,7 +16,7 @@
   }
 
   try {
-    const data = await TrueLeadAPI.get(`/api/auth/verify-email?token=${encodeURIComponent(token)}`);
+    const data = await TrueLeadAPI.post('/api/auth/verify-email', { token });
     TLUtils.showMessage(message, data.message || 'Cuenta activada correctamente.', 'success');
     title.textContent = 'Cuenta activada';
     copy.textContent = 'Ya podés entrar al panel y vincular WhatsApp por QR.';

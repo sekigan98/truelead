@@ -44,7 +44,7 @@ function hydrateSessionLinks() {
   normalizeMarketingAuthLinks();
   const localUser = TrueLeadAPI.user();
   const hint = TrueLeadAPI.sessionHint?.() || {};
-  const isLogged = Boolean((localUser && TrueLeadAPI.token()) || hint.loggedIn);
+  const isLogged = Boolean(localUser || hint.loggedIn);
   if (!isLogged) return;
 
   const role = localUser?.role || hint.role || 'agency';

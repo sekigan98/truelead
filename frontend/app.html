@@ -24,6 +24,7 @@
         <button data-tab="clients"><span class="nav-ico">◎</span><span>Clientes</span></button>
         <button data-tab="projects"><span class="nav-ico">▦</span><span>Proyectos</span></button>
         <button data-tab="leads"><span class="nav-ico">↗</span><span>Leads</span></button>
+        <button data-tab="meta"><span class="nav-ico">M</span><span>Meta CAPI</span></button>
         <button data-tab="purchases"><span class="nav-ico">◇</span><span>Comprobantes</span></button>
         <button data-tab="whatsapp"><span class="pill">QR</span><span>WhatsApp</span></button>
         <button data-tab="billing"><span class="nav-ico">★</span><span>Mi plan</span></button>
@@ -76,12 +77,12 @@
           <article class="metric">
             <div class="metric-top"><label>Proyectos</label><span class="metric-icon">▣</span></div>
             <strong data-metric="projects">0</strong>
-            <small>Landings trackeadas</small>
+            <small>Flujos configurados</small>
           </article>
           <article class="metric">
-            <div class="metric-top"><label>Clicks / intents</label><span class="metric-icon">↗</span></div>
+            <div class="metric-top"><label>Intenciones</label><span class="metric-icon">↗</span></div>
             <strong data-metric="clicks">0</strong>
-            <small>Preleads creados</small>
+            <small>Clicks que abrieron WhatsApp</small>
           </article>
           <article class="metric">
             <div class="metric-top"><label>Leads reales</label><span class="metric-icon">✓</span></div>
@@ -101,7 +102,12 @@
           <article class="metric">
             <div class="metric-top"><label>% ventas</label><span class="metric-icon">%</span></div>
             <strong data-metric="salesConversionRate">0%</strong>
-            <small>Compras / leads reales</small>
+            <small>Compradores / leads reales</small>
+          </article>
+          <article class="metric">
+            <div class="metric-top"><label>Meta CAPI</label><span class="metric-icon">M</span></div>
+            <strong data-metric="metaSent">0</strong>
+            <small data-metric="metaQueueSummary">0 en cola · 0 con error</small>
           </article>
         </div>
 
@@ -256,6 +262,44 @@
       </section>
 
 
+      <section data-panel="meta" class="hidden panel-section">
+        <div class="content-grid">
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>Entregas a Meta CAPI</h2>
+                <p class="muted">Un evento por lead o compra, con reintentos automáticos y estado auditable.</p>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Evento</th>
+                    <th>Código</th>
+                    <th>Proyecto</th>
+                    <th>Estado</th>
+                    <th>Intentos</th>
+                    <th>Detalle</th>
+                    <th>Fecha</th>
+                    <th>Acción</th>
+                  </tr>
+                </thead>
+                <tbody data-meta-jobs-table>
+                  <tr><td colspan="8">Cargando...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+          <aside class="panel">
+            <h2>Qué significa</h2>
+            <p class="muted"><strong>sent</strong> confirma que Meta aceptó el request. <strong>queued/retrying</strong> todavía está en proceso. <strong>skipped</strong> indica configuración incompleta. <strong>failed</strong> agotó sus reintentos.</p>
+            <div class="notice">Corregí Dataset ID/token en el proyecto y luego usá Reintentar. El mismo <code>event_id</code> se conserva para que Meta pueda deduplicarlo.</div>
+          </aside>
+        </div>
+      </section>
+
+
       <section data-panel="purchases" class="hidden panel-section">
         <div class="content-grid">
           <div class="panel">
@@ -273,14 +317,16 @@
                     <th>Cliente</th>
                     <th>Proyecto</th>
                     <th>Tipo</th>
+                    <th>Importe</th>
                     <th>Estado</th>
+                    <th>Meta</th>
                     <th>Desde</th>
                     <th>Fecha</th>
                     <th>Acciones</th>
                   </tr>
                 </thead>
                 <tbody data-purchases-table>
-                  <tr><td colspan="8">Cargando...</td></tr>
+                  <tr><td colspan="10">Cargando...</td></tr>
                 </tbody>
               </table>
             </div>
@@ -370,7 +416,7 @@
               <article class="metric">
                 <label>Proyectos</label>
                 <strong data-billing-projects>...</strong>
-                <small>Landings trackeadas</small>
+                <small>Flujos configurados</small>
               </article>
               <article class="metric">
                 <label>WhatsApps</label>
@@ -420,18 +466,45 @@
       <form class="form" data-project-form>
         <label><span>Cliente</span><select name="clientId" required data-client-select></select></label>
         <label><span>Nombre del proyecto</span><input name="name" required placeholder="Landing Junio" /></label>
-        <label><span>Dominios autorizados de landing</span><textarea name="domain" rows="4" placeholder="https://cliente.com
+        <label>
+          <span>Modo de medición</span>
+          <select name="trackingMode" data-tracking-mode>
+            <option value="landing">Landing → WhatsApp (SDK + QR)</option>
+            <option value="cloud_api">Anuncio → WhatsApp directo (Cloud API)</option>
+            <option value="hybrid">Ambos flujos</option>
+          </select>
+        </label>
+        <div class="form form-subsection" data-landing-config>
+          <label><span>Dominios autorizados de landing</span><textarea name="domain" rows="4" placeholder="https://cliente.com
 https://www.cliente.com
 https://cliente.vercel.app"></textarea></label>
-        <div class="notice">Podés cargar uno o varios dominios, separados por salto de línea, coma o espacio. TrueLead solo creará leads si el click viene de uno de estos dominios.</div>
-        <label>
-          <span>WhatsApp vinculado</span>
-          <select name="whatsappSessionId" required data-whatsapp-session-select></select>
-        </label>
-        <div class="notice">Primero vinculá uno o varios WhatsApps por cliente. El proyecto abrirá WhatsApp hacia el número seleccionado y TrueLead escuchará ese mismo número.</div>
-        <label><span>Meta Pixel ID</span><input name="metaPixelId" placeholder="123456789" /></label>
+          <div class="notice">Podés cargar uno o varios dominios. TrueLead solo creará intenciones si el request viene de uno de esos orígenes.</div>
+          <label>
+            <span>WhatsApp vinculado por QR</span>
+            <select name="whatsappSessionId" data-whatsapp-session-select></select>
+          </label>
+          <div class="notice">El SDK abrirá WhatsApp hacia este número y el conector QR detectará el código TL cuando se envíe.</div>
+        </div>
+        <label><span>Meta Dataset / Pixel ID</span><input name="metaDatasetId" placeholder="123456789" /></label>
         <label><span>Meta CAPI Token</span><textarea name="metaCapiToken" rows="3" placeholder="EAAB..."></textarea></label>
+        <div class="form form-subsection hidden" data-cloud-config>
+          <label><span>WhatsApp Business Account ID (WABA)</span><input name="metaWabaId" placeholder="987654321" /></label>
+          <label><span>Phone Number ID de Cloud API</span><input name="metaPhoneNumberId" placeholder="112233445566" /></label>
+          <label><span>IDs de anuncios asociados</span><textarea name="metaAdIds" rows="3" placeholder="Un source_id de anuncio por línea"></textarea></label>
+          <div class="notice">Webhook: <strong>/api/webhooks/meta/whatsapp</strong>. En Render también configurá <strong>META_APP_SECRET</strong> y <strong>META_WHATSAPP_VERIFY_TOKEN</strong>. Si varios proyectos usan el mismo Phone Number ID, asociá sus IDs de anuncio para evitar atribución ambigua.</div>
+        </div>
+        <label>
+          <span>Moneda de las compras</span>
+          <select name="metaCurrency">
+            <option value="ARS">ARS — Peso argentino</option>
+            <option value="USD">USD — Dólar estadounidense</option>
+            <option value="UYU">UYU — Peso uruguayo</option>
+            <option value="CLP">CLP — Peso chileno</option>
+            <option value="MXN">MXN — Peso mexicano</option>
+          </select>
+        </label>
         <label><span>Test Event Code opcional</span><input name="metaTestEventCode" placeholder="TEST12345" /></label>
+        <div class="notice subtle">TrueLead envía un evento propio cuando confirma el chat. No reemplaza ni resta los resultados que Meta ya mostró en la campaña.</div>
         <div class="modal-actions">
           <button type="button" class="btn btn-secondary" data-close-modal>Cerrar</button>
           <button class="btn btn-primary" type="submit">Guardar proyecto</button>

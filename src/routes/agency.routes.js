@@ -1,5 +1,5 @@
 import express from 'express';
-import * as XLSX from 'xlsx';
+import ExcelJS from 'exceljs';
 import { nanoid } from 'nanoid';
 import { db } from '../lib/db.js';
 import {
@@ -13,30 +13,33 @@ import {
   isBetweenDates,
   normalizeAuthorizedDomains
 } from '../lib/utils.js';
-import { requireAuth } from '../middleware/auth.js';
-import { getPlanById, getPlanCapabilities, isWithinPlanLimit } from '../lib/pricing.js';
+import { requireAuth, requireActiveAgency } from '../middleware/auth.js';
+import { getPlanById, getPlanCapabilities, hasActiveEntitlement, isWithinPlanLimit } from '../lib/pricing.js';
 import { updatePurchaseStatus } from '../services/leadEvents.service.js';
+import { encryptSecret } from '../lib/secrets.js';
+import { conversionQueue } from '../services/conversionQueue.service.js';
 
 export const agencyRouter = express.Router();
 
-agencyRouter.use(requireAuth);
+agencyRouter.use(requireAuth, requireActiveAgency);
 
 function agencyId(req) {
   return req.auth.agencyId;
 }
 
+function publicAgency(agency) {
+  return {
+    id: agency.id,
+    name: agency.name,
+    status: agency.status,
+    plan: agency.plan,
+    planStatus: agency.planStatus,
+    activatedAt: agency.activatedAt,
+    expiresAt: agency.expiresAt
+  };
+}
+
 function ensureAgencyActive(req, res, next) {
-  const agency = db.data.agencies.find((a) => a.id === agencyId(req));
-  if (!agency) return res.status(404).json({ error: 'Agencia no encontrada.' });
-  if (req.auth.role !== 'admin' && agency.status !== 'active') {
-    return res.status(402).json({
-      error: agency.status === 'pending_email'
-        ? 'Cuenta pendiente de activación. Revisá el email y tocá el botón de activación.'
-        : 'Cuenta pendiente de validación.',
-      agency
-    });
-  }
-  req.agency = agency;
   return next();
 }
 
@@ -56,6 +59,22 @@ function findWhatsappSession(agencyId, sessionId) {
   return db.data.whatsappSessions.find((session) =>
     session.id === sessionId && session.agencyId === agencyId
   ) || null;
+}
+
+function normalizeTrackingMode(value) {
+  const mode = cleanString(value || 'landing', 30).toLowerCase();
+  return ['landing', 'cloud_api', 'hybrid'].includes(mode) ? mode : 'landing';
+}
+
+function normalizeIdentifierList(value) {
+  return [...new Set(String(value || '').split(/[\s,;]+/)
+    .map((item) => cleanString(item, 120))
+    .filter(Boolean))].join('\n');
+}
+
+function normalizeCurrency(value, fallback = 'ARS') {
+  const currency = cleanString(value || fallback, 8).toUpperCase();
+  return /^[A-Z]{3}$/.test(currency) ? currency : fallback;
 }
 
 function latestLeadPhone(lead) {
@@ -89,13 +108,30 @@ function maskPhone(phone, last4 = '') {
 
 function formatPhoneForPanel(phone, last4 = '', capabilities = { canViewFullPhones: true }) {
   const normalized = normalizeLeadPhone(phone);
-  if (normalized) return normalized;
+  if (normalized && capabilities.canViewFullPhones) return normalized;
   return maskPhone(normalized, last4);
+}
+
+function omitInternalLeadFields(lead) {
+  const {
+    ip,
+    userAgent,
+    fbp,
+    fbc,
+    visitorId,
+    whatsappFromHash,
+    whatsappFromLid,
+    whatsappFromJid,
+    manualPhoneRaw,
+    metaResponse,
+    ...safe
+  } = lead;
+  return safe;
 }
 
 function agencyCapabilities(req) {
   if (req.auth?.role === 'admin') return getPlanCapabilities('enterprise');
-  return getPlanCapabilities(req.agency?.plan || 'free');
+  return getPlanCapabilities(hasActiveEntitlement(req.agency) ? (req.agency?.plan || 'free') : 'free');
 }
 
 function requirePlanCapability(req, res, capability, actionLabel = 'usar esta función') {
@@ -103,7 +139,9 @@ function requirePlanCapability(req, res, capability, actionLabel = 'usar esta fu
   if (capabilities[capability]) return true;
 
   res.status(402).json({
-    error: `Tu cuenta está en plan ${req.agency?.plan || 'Free'}. Para ${actionLabel}, necesitás Starter o superior.`,
+    error: req.agency?.status === 'expired'
+      ? `Tu plan venció. Reactivalo para ${actionLabel}.`
+      : `Tu cuenta está en plan ${req.agency?.plan || 'Free'}. Para ${actionLabel}, necesitás Starter o superior.`,
     requiredPlan: 'starter',
     currentPlan: req.agency?.plan || 'free'
   });
@@ -114,8 +152,22 @@ function usageForAgency(aid) {
   return {
     clients: db.data.clients.filter((c) => c.agencyId === aid).length,
     projects: db.data.projects.filter((p) => p.agencyId === aid).length,
-    whatsappSessions: db.data.whatsappSessions.filter((s) => s.agencyId === aid).length
+    whatsappSessions: db.data.whatsappSessions.filter((s) => s.agencyId === aid).length,
+    whatsappConnections: whatsappConnectionCount(aid)
   };
+}
+
+function whatsappConnectionCount(aid, { excludeProjectId = '', candidate = null } = {}) {
+  const qrConnections = db.data.whatsappSessions.filter((session) => session.agencyId === aid).length;
+  const cloudPhoneIds = new Set(db.data.projects
+    .filter((project) => project.agencyId === aid && project.id !== excludeProjectId)
+    .filter((project) => project.trackingMode === 'cloud_api' || (project.trackingMode === 'hybrid' && !project.whatsappSessionId))
+    .map((project) => project.metaPhoneNumberId)
+    .filter(Boolean));
+  if (candidate && (candidate.trackingMode === 'cloud_api' || (candidate.trackingMode === 'hybrid' && !candidate.whatsappSessionId))) {
+    if (candidate.metaPhoneNumberId) cloudPhoneIds.add(candidate.metaPhoneNumberId);
+  }
+  return qrConnections + cloudPhoneIds.size;
 }
 
 function enforceLimit(res, { current, limit, label, planName }) {
@@ -170,14 +222,15 @@ function enrichLead(lead, clients, projects, { capabilities = { canViewFullPhone
   const phone = latestLeadPhone(lead);
   const phoneDisplay = formatPhoneForPanel(phone, lead.whatsappFromLast4, capabilities);
   const hasManualPhone = Boolean(normalizeLeadPhone(lead.manualPhone || ''));
+  const visiblePhone = capabilities.canViewFullPhones ? phone : '';
   return {
-    ...lead,
+    ...omitInternalLeadFields(lead),
     client: findClient(clients, lead.clientId),
     project: findProject(projects, lead.projectId),
-    whatsappFromPhone: phone,
-    whatsappFrom: phone,
-    phone,
-    manualPhone: normalizeLeadPhone(lead.manualPhone || ''),
+    whatsappFromPhone: visiblePhone,
+    whatsappFrom: visiblePhone,
+    phone: visiblePhone,
+    manualPhone: capabilities.canViewFullPhones ? normalizeLeadPhone(lead.manualPhone || '') : '',
     hasManualPhone,
     phoneDisplay,
     phoneMasked: maskPhone(phone, lead.whatsappFromLast4),
@@ -204,22 +257,38 @@ function metricsFor({ aid, from, to }) {
     p.agencyId === aid && p.status === 'purchase_confirmed' && inRange(p, from, to, ['validatedAt', 'updatedAt', 'createdAt'])
   );
   const sentToMeta = confirmedLeads.filter((l) => l.metaStatus === 'sent').length;
+  const conversionJobs = (db.data.conversionJobs || []).filter((job) =>
+    job.agencyId === aid && inRange(job, from, to, ['createdAt', 'sentAt', 'updatedAt'])
+  );
 
-  const clicks = preleads.length;
+  const landingIntents = preleads.filter((lead) => lead.trackingMode !== 'cloud_api' && lead.source !== 'meta_click_to_whatsapp');
+  const landingConfirmed = confirmedLeads.filter((lead) => lead.trackingMode !== 'cloud_api' && lead.source !== 'meta_click_to_whatsapp');
+  const directConfirmed = confirmedLeads.filter((lead) => lead.trackingMode === 'cloud_api' || lead.source === 'meta_click_to_whatsapp');
+  const landingConfirmedCohort = landingIntents.filter((lead) =>
+    ['confirmed', 'sent_to_meta'].includes(lead.status)
+  );
+  const clicks = landingIntents.length;
   const confirmed = confirmedLeads.length;
   const totalIncomingMessages = messages.length;
   const totalPurchasesConfirmed = purchasesConfirmed.length;
-  const leadConversionRate = clicks ? Math.round((confirmed / clicks) * 1000) / 10 : 0;
-  const salesConversionRate = confirmed ? Math.round((totalPurchasesConfirmed / confirmed) * 1000) / 10 : 0;
+  const buyersConfirmed = new Set(purchasesConfirmed.map((purchase) => purchase.preleadId).filter(Boolean)).size;
+  const leadConversionRate = clicks ? Math.round((landingConfirmedCohort.length / clicks) * 1000) / 10 : 0;
+  const salesConversionRate = confirmed ? Math.round((buyersConfirmed / confirmed) * 1000) / 10 : 0;
   const messageToSaleRate = totalIncomingMessages ? Math.round((totalPurchasesConfirmed / totalIncomingMessages) * 1000) / 10 : 0;
 
   return {
     clicks,
     confirmed,
+    landingConfirmed: landingConfirmed.length,
+    directConfirmed: directConfirmed.length,
     sentToMeta,
+    metaQueued: conversionJobs.filter((job) => ['pending', 'processing', 'retrying'].includes(job.status)).length,
+    metaFailed: conversionJobs.filter((job) => job.status === 'failed').length,
+    metaSent: conversionJobs.filter((job) => job.status === 'sent').length,
     totalIncomingMessages,
     paymentProofs: purchases.length,
     purchasesConfirmed: totalPurchasesConfirmed,
+    buyersConfirmed,
     purchasesPending: purchases.filter((p) => p.status === 'proof_received').length,
     leadConversionRate,
     conversionRate: leadConversionRate,
@@ -236,7 +305,8 @@ function exportDate(value) {
 }
 
 function csvEscape(value) {
-  const str = String(value ?? '');
+  const raw = String(value ?? '');
+  const str = /^[=+\-@]/.test(raw) ? `'${raw}` : raw;
   if (/[",\n\r;]/.test(str)) return `"${str.replaceAll('"', '""')}"`;
   return str;
 }
@@ -302,11 +372,25 @@ function sendRowsAsCsv(res, rows, filename) {
   return res.send(`\uFEFF${csv}`);
 }
 
-function sendRowsAsXlsx(res, rows, filename) {
-  const worksheet = XLSX.utils.json_to_sheet(rows);
-  const workbook = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(workbook, worksheet, 'Leads');
-  const buffer = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' });
+async function sendRowsAsXlsx(res, rows, filename) {
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = 'TrueLead';
+  workbook.created = new Date();
+  const worksheet = workbook.addWorksheet('Leads', { views: [{ state: 'frozen', ySplit: 1 }] });
+  const headers = Object.keys(rows[0] || { numero: '', codigo: '', cliente: '', proyecto: '', fecha: '' });
+  worksheet.columns = headers.map((header) => ({
+    header,
+    key: header,
+    width: Math.min(42, Math.max(14, header.length + 4))
+  }));
+  worksheet.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
+  worksheet.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0B57D0' } };
+  worksheet.addRows(rows.map((row) => Object.fromEntries(headers.map((header) => {
+    const raw = String(row[header] ?? '');
+    return [header, /^[=+\-@]/.test(raw) ? `'${raw}` : raw];
+  }))));
+  worksheet.autoFilter = { from: 'A1', to: `${worksheet.getColumn(headers.length).letter}1` };
+  const buffer = await workbook.xlsx.writeBuffer();
 
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   res.setHeader('Content-Disposition', `attachment; filename="${filename}.xlsx"`);
@@ -329,7 +413,7 @@ agencyRouter.get('/dashboard', ensureAgencyActive, (req, res) => {
     .map((lead) => enrichLead(lead, clients, projects, { capabilities }));
 
   return res.json({
-    agency: req.agency,
+    agency: publicAgency(req.agency),
     plan: { ...getPlanById(req.agency.plan), capabilities },
     capabilities,
     usage,
@@ -354,9 +438,12 @@ agencyRouter.post('/clients', ensureAgencyActive, async (req, res) => {
   const current = db.data.clients.filter((c) => c.agencyId === agencyId(req)).length;
   if (!enforceLimit(res, { current, limit: plan.clientsLimit, label: 'clientes', planName: plan.name })) return;
 
+  const name = cleanString(req.body.name, 160);
+  if (!name) return res.status(400).json({ error: 'Ingresá un nombre para el cliente.' });
+
   const client = await db.insert('clients', {
     agencyId: agencyId(req),
-    name: cleanString(req.body.name, 160),
+    name,
     email: cleanString(req.body.email, 180),
     phone: normalizePhone(req.body.phone),
     status: 'active',
@@ -370,11 +457,15 @@ agencyRouter.put('/clients/:id', ensureAgencyActive, async (req, res) => {
   const client = db.data.clients.find((c) => c.id === req.params.id && c.agencyId === agencyId(req));
   if (!client) return res.status(404).json({ error: 'Cliente no encontrado.' });
 
+  const name = cleanString(req.body.name ?? client.name, 160);
+  if (!name) return res.status(400).json({ error: 'Ingresá un nombre para el cliente.' });
+  const requestedStatus = cleanString(req.body.status ?? client.status, 50);
+
   const updated = await db.update('clients', client.id, {
-    name: cleanString(req.body.name ?? client.name, 160),
+    name,
     email: cleanString(req.body.email ?? client.email, 180),
     phone: normalizePhone(req.body.phone ?? client.phone),
-    status: cleanString(req.body.status ?? client.status, 50),
+    status: ['active', 'inactive'].includes(requestedStatus) ? requestedStatus : client.status,
     notes: cleanString(req.body.notes ?? client.notes, 1000)
   });
   res.json({ client: updated });
@@ -393,9 +484,20 @@ agencyRouter.delete('/clients/:id', ensureAgencyActive, async (req, res) => {
     .filter((session) => session.agencyId === aid && session.clientId === client.id)
     .map((session) => session.id);
 
+  for (const sessionId of sessionIds) {
+    await req.app.locals.whatsappManager?.disconnect(aid, sessionId);
+  }
+
   db.data.clients = db.data.clients.filter((item) => item.id !== client.id);
   db.data.projects = db.data.projects.filter((item) => !(item.agencyId === aid && item.clientId === client.id));
   db.data.whatsappSessions = db.data.whatsappSessions.filter((item) => !(item.agencyId === aid && item.clientId === client.id));
+  for (const job of db.data.conversionJobs || []) {
+    if (job.agencyId === aid && projectIds.includes(job.projectId) && ['pending', 'retrying'].includes(job.status)) {
+      job.status = 'cancelled';
+      job.lastError = 'El cliente/proyecto fue eliminado antes del envío.';
+      job.updatedAt = nowIso();
+    }
+  }
 
   // Conservamos leads, mensajes y comprobantes como historial, pero quedan desasociados del cliente/proyecto eliminado.
   for (const lead of db.data.preleads || []) {
@@ -443,24 +545,54 @@ agencyRouter.post('/projects', ensureAgencyActive, async (req, res) => {
   const client = db.data.clients.find((c) => c.id === req.body.clientId && c.agencyId === agencyId(req));
   if (!client) return res.status(400).json({ error: 'Seleccioná un cliente válido.' });
 
-  const session = findWhatsappSession(agencyId(req), cleanString(req.body.whatsappSessionId, 80));
-  if (!session) return res.status(400).json({ error: 'Seleccioná un WhatsApp vinculado para este proyecto.' });
+  const name = cleanString(req.body.name, 160);
+  if (!name) return res.status(400).json({ error: 'Ingresá un nombre para el proyecto.' });
 
-  if (session.clientId && session.clientId !== client.id) {
+  const trackingMode = normalizeTrackingMode(req.body.trackingMode);
+  const needsLanding = ['landing', 'hybrid'].includes(trackingMode);
+  const needsCloud = ['cloud_api', 'hybrid'].includes(trackingMode);
+  const sessionId = cleanString(req.body.whatsappSessionId, 80);
+  const session = sessionId ? findWhatsappSession(agencyId(req), sessionId) : null;
+  if (needsLanding && !session) return res.status(400).json({ error: 'El modo landing necesita un WhatsApp vinculado por QR.' });
+
+  if (session?.clientId && session.clientId !== client.id) {
     return res.status(400).json({ error: 'El WhatsApp seleccionado pertenece a otro cliente.' });
+  }
+
+  const domain = normalizeAuthorizedDomains(req.body.domain);
+  if (needsLanding && !domain) return res.status(400).json({ error: 'Agregá al menos un dominio autorizado para usar el SDK.' });
+
+  const metaDatasetId = cleanString(req.body.metaDatasetId || req.body.metaPixelId, 120);
+  const metaWabaId = cleanString(req.body.metaWabaId, 120);
+  const metaPhoneNumberId = cleanString(req.body.metaPhoneNumberId, 120);
+  const metaToken = cleanString(req.body.metaCapiToken, 1000);
+  if (needsCloud && (!metaDatasetId || !metaToken || !metaWabaId || !metaPhoneNumberId)) {
+    return res.status(400).json({ error: 'Cloud API requiere Dataset ID, CAPI Token, WABA ID y Phone Number ID.' });
+  }
+  const projectedConnections = whatsappConnectionCount(agencyId(req), {
+    candidate: { trackingMode, whatsappSessionId: session?.id || '', metaPhoneNumberId }
+  });
+  if (plan.whatsappLimit != null && projectedConnections > plan.whatsappLimit) {
+    return res.status(403).json({ error: `Tu plan ${plan.name} permite hasta ${plan.whatsappLimit} conexión(es) de WhatsApp. Reutilizá un número existente o actualizá el plan.` });
   }
 
   const project = await db.insert('projects', {
     agencyId: agencyId(req),
     clientId: client.id,
     publicId: 'tl_' + nanoid(10),
-    name: cleanString(req.body.name, 160),
-    domain: normalizeAuthorizedDomains(req.body.domain),
-    whatsappSessionId: session.id,
-    whatsappNumber: normalizeWhatsAppNumber(session.number || ''),
-    metaPixelId: cleanString(req.body.metaPixelId, 120),
-    metaCapiToken: cleanString(req.body.metaCapiToken, 500),
+    name,
+    domain,
+    whatsappSessionId: session?.id || '',
+    whatsappNumber: normalizeWhatsAppNumber(session?.number || ''),
+    trackingMode,
+    metaDatasetId,
+    metaPixelId: metaDatasetId,
+    metaCapiToken: encryptSecret(metaToken),
+    metaWabaId,
+    metaPhoneNumberId,
+    metaAdIds: normalizeIdentifierList(req.body.metaAdIds),
     metaTestEventCode: cleanString(req.body.metaTestEventCode, 120),
+    metaCurrency: normalizeCurrency(req.body.metaCurrency),
     status: 'active',
     createdAt: nowIso()
   });
@@ -477,26 +609,60 @@ agencyRouter.put('/projects/:id', ensureAgencyActive, async (req, res) => {
   const client = db.data.clients.find((c) => c.id === nextClientId && c.agencyId === agencyId(req));
   if (!client) return res.status(400).json({ error: 'Seleccioná un cliente válido.' });
 
-  const sessionId = cleanString(req.body.whatsappSessionId ?? project.whatsappSessionId, 80);
-  const session = findWhatsappSession(agencyId(req), sessionId);
-  if (!session) return res.status(400).json({ error: 'Seleccioná un WhatsApp vinculado válido.' });
+  const name = cleanString(req.body.name ?? project.name, 160);
+  if (!name) return res.status(400).json({ error: 'Ingresá un nombre para el proyecto.' });
 
-  if (session.clientId && session.clientId !== nextClientId) {
+  const trackingMode = normalizeTrackingMode(req.body.trackingMode ?? project.trackingMode);
+  const needsLanding = ['landing', 'hybrid'].includes(trackingMode);
+  const needsCloud = ['cloud_api', 'hybrid'].includes(trackingMode);
+  const sessionId = cleanString(req.body.whatsappSessionId ?? project.whatsappSessionId, 80);
+  const session = sessionId ? findWhatsappSession(agencyId(req), sessionId) : null;
+  if (needsLanding && !session) return res.status(400).json({ error: 'El modo landing necesita un WhatsApp vinculado válido.' });
+
+  if (session?.clientId && session.clientId !== nextClientId) {
     return res.status(400).json({ error: 'El WhatsApp seleccionado pertenece a otro cliente.' });
+  }
+
+  const domain = normalizeAuthorizedDomains(req.body.domain ?? project.domain);
+  if (needsLanding && !domain) return res.status(400).json({ error: 'Agregá al menos un dominio autorizado para usar el SDK.' });
+
+  const metaDatasetId = cleanString(req.body.metaDatasetId ?? req.body.metaPixelId ?? project.metaDatasetId ?? project.metaPixelId, 120);
+  const metaWabaId = cleanString(req.body.metaWabaId ?? project.metaWabaId, 120);
+  const metaPhoneNumberId = cleanString(req.body.metaPhoneNumberId ?? project.metaPhoneNumberId, 120);
+  const hasStoredToken = Boolean(project.metaCapiToken || project.metaAccessToken);
+  const hasNewToken = Boolean(req.body.metaCapiToken && !String(req.body.metaCapiToken).includes('•'));
+  if (needsCloud && (!metaDatasetId || (!hasStoredToken && !hasNewToken) || !metaWabaId || !metaPhoneNumberId)) {
+    return res.status(400).json({ error: 'Cloud API requiere Dataset ID, CAPI Token, WABA ID y Phone Number ID.' });
+  }
+  const plan = getPlanById(req.agency.plan);
+  const projectedConnections = whatsappConnectionCount(agencyId(req), {
+    excludeProjectId: project.id,
+    candidate: { trackingMode, whatsappSessionId: session?.id || '', metaPhoneNumberId }
+  });
+  if (plan.whatsappLimit != null && projectedConnections > plan.whatsappLimit) {
+    return res.status(403).json({ error: `Tu plan ${plan.name} permite hasta ${plan.whatsappLimit} conexión(es) de WhatsApp.` });
   }
 
   const patch = {
     clientId: nextClientId,
-    name: cleanString(req.body.name ?? project.name, 160),
-    domain: normalizeAuthorizedDomains(req.body.domain ?? project.domain),
-    whatsappSessionId: session.id,
-    whatsappNumber: normalizeWhatsAppNumber(session.number || project.whatsappNumber),
-    metaPixelId: cleanString(req.body.metaPixelId ?? project.metaPixelId, 120),
+    name,
+    domain,
+    whatsappSessionId: session?.id || '',
+    whatsappNumber: normalizeWhatsAppNumber(session?.number || (needsLanding ? project.whatsappNumber : '')),
+    trackingMode,
+    metaDatasetId,
+    metaPixelId: metaDatasetId,
+    metaWabaId,
+    metaPhoneNumberId,
+    metaAdIds: normalizeIdentifierList(req.body.metaAdIds ?? project.metaAdIds),
     metaTestEventCode: cleanString(req.body.metaTestEventCode ?? project.metaTestEventCode, 120),
-    status: cleanString(req.body.status ?? project.status, 50)
+    metaCurrency: normalizeCurrency(req.body.metaCurrency ?? project.metaCurrency),
+    status: ['active', 'inactive'].includes(cleanString(req.body.status ?? project.status, 50))
+      ? cleanString(req.body.status ?? project.status, 50)
+      : project.status
   };
   if (req.body.metaCapiToken && !String(req.body.metaCapiToken).includes('•')) {
-    patch.metaCapiToken = cleanString(req.body.metaCapiToken, 500);
+    patch.metaCapiToken = encryptSecret(cleanString(req.body.metaCapiToken, 1000));
   }
 
   const updated = await db.update('projects', project.id, patch);
@@ -507,12 +673,19 @@ agencyRouter.delete('/projects/:id', ensureAgencyActive, async (req, res) => {
   if (!requirePlanCapability(req, res, 'canCreateProjects', 'eliminar proyectos')) return;
   const project = db.data.projects.find((p) => p.id === req.params.id && p.agencyId === agencyId(req));
   if (!project) return res.status(404).json({ error: 'Proyecto no encontrado.' });
+  for (const job of db.data.conversionJobs || []) {
+    if (job.projectId === project.id && job.agencyId === agencyId(req) && ['pending', 'retrying'].includes(job.status)) {
+      job.status = 'cancelled';
+      job.lastError = 'El proyecto fue eliminado antes del envío.';
+      job.updatedAt = nowIso();
+    }
+  }
   await db.remove('projects', project.id);
   res.json({ ok: true });
 });
 
 
-agencyRouter.get('/exports/leads', ensureAgencyActive, (req, res) => {
+agencyRouter.get('/exports/leads', ensureAgencyActive, async (req, res) => {
   if (!requirePlanCapability(req, res, 'canExportLeads', 'exportar bases')) return;
   const aid = agencyId(req);
   const range = parseDateRange(req.query);
@@ -578,6 +751,38 @@ agencyRouter.get('/preleads', ensureAgencyActive, (req, res) => {
   res.json({ range, leads, metrics: metricsFor({ aid, from: range.from, to: range.to }), capabilities });
 });
 
+agencyRouter.get('/conversion-jobs', ensureAgencyActive, (req, res) => {
+  const aid = agencyId(req);
+  const range = parseDateRange(req.query);
+  const projects = db.data.projects.filter((project) => project.agencyId === aid);
+  const leads = db.data.preleads.filter((lead) => lead.agencyId === aid);
+  const jobs = (db.data.conversionJobs || [])
+    .filter((job) => job.agencyId === aid)
+    .filter((job) => inRange(job, range.from, range.to, ['createdAt', 'sentAt', 'updatedAt']))
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+    .slice(0, 200)
+    .map((job) => ({
+      id: job.id,
+      eventName: job.eventName,
+      status: job.status,
+      attempts: Number(job.attempts || 0),
+      lastError: cleanString(job.lastError, 500),
+      nextAttemptAt: job.nextAttemptAt,
+      createdAt: job.createdAt,
+      sentAt: job.sentAt,
+      project: findProject(projects, job.projectId),
+      code: leads.find((lead) => lead.id === job.preleadId)?.code || ''
+    }));
+  res.json({ range, jobs });
+});
+
+agencyRouter.post('/conversion-jobs/:id/retry', ensureAgencyActive, async (req, res) => {
+  if (!requirePlanCapability(req, res, 'canUseMetaCapi', 'usar Meta CAPI')) return;
+  const result = await conversionQueue.retry({ jobId: req.params.id, agencyId: agencyId(req) });
+  if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
+  return res.json({ job: result.job });
+});
+
 agencyRouter.get('/purchases', ensureAgencyActive, (req, res) => {
   const aid = agencyId(req);
   const range = parseDateRange(req.query);
@@ -588,13 +793,23 @@ agencyRouter.get('/purchases', ensureAgencyActive, (req, res) => {
     .filter((purchase) => purchase.agencyId === aid)
     .filter((purchase) => inRange(purchase, range.from, range.to, ['receivedAt', 'validatedAt', 'createdAt', 'updatedAt']))
     .sort((a, b) => String(b.receivedAt || b.createdAt).localeCompare(String(a.receivedAt || a.createdAt)))
-    .map((purchase) => ({
-      ...purchase,
-      project: findProject(projects, purchase.projectId),
-      client: findClient(clients, purchase.clientId),
-      phoneDisplay: formatPhoneForPanel(purchase.whatsappFromPhone, purchase.whatsappFromLast4, agencyCapabilities(req)),
-      whatsappFromPhone: agencyCapabilities(req).canViewFullPhones ? normalizeLeadPhone(purchase.whatsappFromPhone || '') : ''
-    }));
+    .map((purchase) => {
+      const {
+        whatsappFromHash,
+        whatsappFromLid,
+        whatsappFromJid,
+        metaResponse,
+        ...safePurchase
+      } = purchase;
+      const capabilities = agencyCapabilities(req);
+      return {
+        ...safePurchase,
+        project: findProject(projects, purchase.projectId),
+        client: findClient(clients, purchase.clientId),
+        phoneDisplay: formatPhoneForPanel(purchase.whatsappFromPhone, purchase.whatsappFromLast4, capabilities),
+        whatsappFromPhone: capabilities.canViewFullPhones ? normalizeLeadPhone(purchase.whatsappFromPhone || '') : ''
+      };
+    });
 
   res.json({ range, purchases });
 });
@@ -606,7 +821,9 @@ agencyRouter.patch('/purchases/:id/status', ensureAgencyActive, async (req, res)
     agencyId: agencyId(req),
     status: cleanString(req.body.status, 80),
     notes: cleanString(req.body.notes, 1000),
-    userId: req.auth.sub
+    userId: req.auth.sub,
+    value: req.body.value,
+    currency: req.body.currency || 'ARS'
   });
 
   if (!result.ok) {

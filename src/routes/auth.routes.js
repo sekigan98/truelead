@@ -2,17 +2,31 @@ import express from 'express';
 import bcrypt from 'bcryptjs';
 import { nanoid } from 'nanoid';
 import { db } from '../lib/db.js';
-import { cleanString, nowIso, addDays } from '../lib/utils.js';
+import { cleanString, nowIso, addDays, sha256, sha256Exact } from '../lib/utils.js';
 import { signToken, requireAuth } from '../middleware/auth.js';
 import { sendVerificationEmail, sendWelcomeEmail } from '../services/email.service.js';
+import { clearAuthCookies, setAuthCookies } from '../lib/httpCookies.js';
 
 export const authRouter = express.Router();
+
+function isValidEmail(value) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(value || ''));
+}
 
 function publicUser(user) {
   if (!user) return null;
   const { passwordHash, ...safe } = user;
   const agency = db.data.agencies.find((a) => a.id === user.agencyId);
-  return { ...safe, agency };
+  const publicAgency = agency ? {
+    id: agency.id,
+    name: agency.name,
+    status: agency.status,
+    plan: agency.plan,
+    planStatus: agency.planStatus,
+    activatedAt: agency.activatedAt,
+    expiresAt: agency.expiresAt
+  } : null;
+  return { ...safe, agency: publicAgency };
 }
 
 function createVerificationToken({ userId, agencyId }) {
@@ -23,7 +37,7 @@ function createVerificationToken({ userId, agencyId }) {
   const token = nanoid(40);
   db.data.emailVerificationTokens.push({
     id: nanoid(12),
-    token,
+    tokenHash: sha256Exact(token),
     userId,
     agencyId,
     type: 'email_verification',
@@ -41,8 +55,8 @@ authRouter.post('/register', async (req, res) => {
   const password = String(req.body.password || '');
   const agencyName = cleanString(req.body.agencyName || req.body.name, 160);
 
-  if (!name || !email || password.length < 8 || !agencyName) {
-    return res.status(400).json({ error: 'Completá nombre, agencia, email y contraseña de al menos 8 caracteres.' });
+  if (!name || !agencyName || !isValidEmail(email) || password.length < 10 || Buffer.byteLength(password) > 72) {
+    return res.status(400).json({ error: 'Completá nombre, agencia, un email válido y una contraseña de 10 a 72 bytes.' });
   }
 
   if (db.data.users.some((u) => u.email === email)) {
@@ -51,7 +65,13 @@ authRouter.post('/register', async (req, res) => {
 
   const agencyId = nanoid(12);
   const userId = nanoid(12);
-  const passwordHash = await bcrypt.hash(password, 10);
+  const passwordHash = await bcrypt.hash(password, 12);
+
+  // bcrypt cede el event loop; repetimos el control para cerrar una carrera
+  // entre dos registros simultáneos con el mismo email.
+  if (db.data.users.some((u) => u.email === email)) {
+    return res.status(409).json({ error: 'Ese email ya está registrado.' });
+  }
 
   const agency = {
     id: agencyId,
@@ -110,20 +130,24 @@ authRouter.post('/register', async (req, res) => {
 authRouter.post('/resend-verification', async (req, res) => {
   const email = cleanString(req.body.email, 180).toLowerCase();
   const user = db.data.users.find((u) => u.email === email);
-  if (!user) return res.status(404).json({ error: 'No encontramos una cuenta con ese email.' });
-  if (user.emailVerifiedAt) return res.json({ ok: true, message: 'La cuenta ya está verificada.' });
+  const generic = { ok: true, message: 'Si la cuenta existe y está pendiente, enviaremos un nuevo email de activación.' };
+  if (!user || user.emailVerifiedAt) return res.json(generic);
 
   const agency = db.data.agencies.find((a) => a.id === user.agencyId);
   const token = createVerificationToken({ userId: user.id, agencyId: user.agencyId });
   await db.save();
 
   await sendVerificationEmail({ agency, user, token });
-  res.json({ ok: true, message: 'Reenviamos el email de activación.' });
+  res.json(generic);
 });
 
-authRouter.get('/verify-email', async (req, res) => {
-  const tokenValue = cleanString(req.query.token, 120);
-  const token = db.data.emailVerificationTokens?.find((item) => item.token === tokenValue && !item.usedAt && !item.revokedAt);
+async function verifyEmail(req, res) {
+  const tokenValue = cleanString(req.body?.token || req.query.token, 120);
+  const incomingHash = sha256Exact(tokenValue);
+  const legacyHash = sha256(tokenValue);
+  const token = db.data.emailVerificationTokens?.find((item) =>
+    (item.tokenHash === incomingHash || item.tokenHash === legacyHash || item.token === tokenValue) && !item.usedAt && !item.revokedAt
+  );
 
   if (!token) return res.status(400).json({ error: 'Token inválido o ya utilizado.' });
   if (new Date(token.expiresAt).getTime() < Date.now()) {
@@ -158,11 +182,18 @@ authRouter.get('/verify-email', async (req, res) => {
   });
 
   return res.json({ ok: true, message: 'Cuenta activada correctamente. Ya podés ingresar.', user: publicUser(user) });
-});
+}
+
+authRouter.get('/verify-email', verifyEmail); // Compatibilidad con links anteriores.
+authRouter.post('/verify-email', verifyEmail);
 
 authRouter.post('/login', async (req, res) => {
   const email = cleanString(req.body.email, 180).toLowerCase();
   const password = String(req.body.password || '');
+
+  if (!isValidEmail(email) || !password || Buffer.byteLength(password) > 200) {
+    return res.status(401).json({ error: 'Email o contraseña incorrectos.' });
+  }
 
   const user = db.data.users.find((u) => u.email === email);
   if (!user || !(await bcrypt.compare(password, user.passwordHash))) {
@@ -180,9 +211,11 @@ authRouter.post('/login', async (req, res) => {
   user.lastLoginAt = nowIso();
   await db.save();
 
+  const token = signToken(user);
+  setAuthCookies(res, token);
+
   return res.json({
     ok: true,
-    token: signToken(user),
     user: publicUser(user)
   });
 });
@@ -190,4 +223,9 @@ authRouter.post('/login', async (req, res) => {
 authRouter.get('/me', requireAuth, (req, res) => {
   const user = db.data.users.find((u) => u.id === req.auth.sub);
   return res.json({ user: publicUser(user) });
+});
+
+authRouter.post('/logout', (req, res) => {
+  clearAuthCookies(res);
+  return res.json({ ok: true });
 });

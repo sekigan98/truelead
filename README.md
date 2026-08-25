@@ -1,311 +1,75 @@
-# TrueLead Functional MVP
-
-TrueLead es una plataforma separada para agencias que mide leads reales de WhatsApp, administra clientes/proyectos y envía conversiones confirmadas a Meta Conversions API.
+# TrueLead 2.0
 
-## Qué incluye esta versión
+TrueLead mide el tramo que suele quedar invisible entre un clic que abre WhatsApp y una conversación que realmente comenzó. Está pensado para agencias que necesitan separar intención, chat confirmado y venta validada, y devolver esas señales a Meta Conversions API (CAPI).
 
-- Website público con estética TrueLead.
-- Registro/login.
-- Dashboard funcional para agencias.
-- Panel de administrador para validar cuentas y pagos manuales.
-- Gestión de clientes.
-- Gestión de proyectos/landings.
-- Generación de `projectPublicId` para integrar landings.
-- Endpoint público para crear preleads.
-- Confirmación manual de leads por código.
-- Webhook preparado para confirmar leads desde un conector de WhatsApp.
-- Envío real a Meta Conversions API si configurás Pixel ID + CAPI token.
-- Base de datos JSON persistente para MVP.
-- `render.yaml` preparado para desplegar en Render con persistent disk.
+## La diferencia que mide
 
-## Usuarios de prueba
-
-En el primer inicio se crea automáticamente un administrador:
+Si Meta muestra `100` resultados pero solo `47` personas escribieron con el código de seguimiento:
 
-```txt
-Email: admin@truelead.local
-Contraseña: TrueLeadAdmin123!
-```
+| Métrica | Valor | Significado |
+|---|---:|---|
+| Resultado nativo de Meta | 100 | El dato que ya atribuyó la plataforma |
+| Intenciones TrueLead | 100 | Aperturas de WhatsApp generadas por el SDK |
+| Chats reales TrueLead | 47 | Primeros mensajes recibidos con un código TL válido |
+| Brecha | 53 | Personas que abrieron WhatsApp pero no completaron el mensaje |
 
-En producción cambiá esto en Render con:
+TrueLead **no modifica ni reduce retroactivamente el 100 de Meta**. Crea y envía una conversión confirmada separada. Para usar esa señal en optimización, el dataset/evento debe estar configurado correctamente en Meta y seleccionado como objetivo de la campaña cuando corresponda.
 
-```env
-ADMIN_EMAIL=tu-email
-ADMIN_PASSWORD=una-clave-segura
-JWT_SECRET=un-secreto-largo
-```
+Cada prelead tiene un código único. La primera recepción válida confirma el lead y encola un solo evento; reentregas del mismo mensaje y mensajes posteriores se deduplican para no inflar conversiones.
 
-## Ejecutar local
+Esto aplica a landings que abren WhatsApp y a anuncios Click-to-WhatsApp conectados por Cloud API. Una campaña de **Formulario instantáneo (Lead Ads)** es otro flujo: esta versión no descarga respuestas del formulario ni las enlaza con el chat. En ese caso TrueLead puede contar los mensajes recibidos, pero para reconciliar también los formularios hace falta un módulo separado de Lead Ads/Webhooks y los permisos correspondientes de Meta.
 
-```bash
-npm install
-cp .env.example .env
-npm start
-```
+## Modos de atribución
 
-Abrí:
+| Origen | Estado | Atribución |
+|---|---|---|
+| Landing instrumentada → WhatsApp | Implementado | SDK, código `TL-XXXXXX`, `_fbp`, `_fbc`, IP y user-agent |
+| Anuncio que abre WhatsApp directamente | Conector implementado; requiere alta en Meta | Webhook firmado de WhatsApp Cloud API, WABA, Phone Number ID y `ctwa_clid` |
 
-```txt
-http://localhost:3000
-```
+Baileys permite vincular un número por QR y detectar el mensaje, pero no inventa el `ctwa_clid`. El modo directo usa el webhook oficial, valida `X-Hub-Signature-256` y solo atribuye el anuncio cuando puede resolver de forma inequívoca su Phone Number ID o `source_id`.
 
-## Flujo de uso
+Referencias oficiales: [Conversions API for Business Messaging](https://developers.facebook.com/documentation/ads-commerce/conversions-api/business-messaging), [webhook de mensajes de WhatsApp](https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/messages) y [versiones de Graph API](https://developers.facebook.com/docs/graph-api/changelog/versions/).
 
-1. Entrá como admin.
-2. Validá o creá cuentas de agencia.
-3. Desde una cuenta agencia, creá un cliente.
-4. Creá un proyecto con:
-   - dominio,
-   - WhatsApp destino,
-   - Pixel ID,
-   - Meta CAPI token.
-5. Copiá el `projectPublicId`.
-6. Usá el SDK de tracking en una landing externa.
-7. Cuando llega un WhatsApp con código `TL-XXXXX`, confirmalo manualmente o vía webhook.
-8. TrueLead intenta enviar el evento `Lead` a Meta.
+## Funcionalidad incluida
 
-## SDK para landings
+- Landing pública rediseñada y responsive.
+- Registro con verificación de email y sesión mediante cookie `HttpOnly`.
+- Panel de agencia y backoffice administrador separados.
+- Clientes, proyectos, límites por plan y vencimiento efectivo.
+- Varios WhatsApps por cliente y proyectos asociados a una sesión.
+- SDK público con whitelist real de dominios.
+- Código criptográficamente aleatorio por intento.
+- Dedupe por visitante/clic y por ID de mensaje entrante.
+- Métricas de intenciones, chats reales, mensajes, comprobantes, ventas y CAPI.
+- Cola persistente de conversiones con reintentos y `event_id` estable.
+- Eventos `Lead` y `Purchase` para landings; `LeadSubmitted` preparado para el modo Business Messaging oficial.
+- Validación manual de compras; `Purchase` solo se envía si existe un importe mayor a cero.
+- Exportación CSV/XLSX protegida contra inyección de fórmulas.
+- Tokens de Meta cifrados con AES-256-GCM.
+- Sesiones de WhatsApp aisladas por agencia y permisos restrictivos en disco.
+- Persistencia PostgreSQL opcional y JSON atómico como fallback local.
+- Rate limits, CSP, CSRF, CORS por origen y webhook fail-closed.
 
-Agregá este script a la landing del cliente:
+## Flujo de una landing
 
-```html
-<script
-  src="https://TU_BACKEND_RENDER.onrender.com/sdk/truelead.js"
-  data-project="PROJECT_PUBLIC_ID"
-  data-api="https://TU_BACKEND_RENDER.onrender.com">
-</script>
-```
+1. La landing carga `/sdk/truelead.js` con el `projectPublicId`.
+2. El usuario toca un botón `data-truelead-whatsapp`.
+3. TrueLead valida el dominio, crea una intención y arma el mensaje con un código TL.
+4. WhatsApp abre con el texto precargado.
+5. Si el usuario envía el mensaje conservando el código, el conector lo detecta.
+6. El lead pasa a confirmado y se encola un solo evento de Meta.
+7. Si luego llega un comprobante, la agencia puede validar la compra y su importe.
 
-Y al botón de WhatsApp agregale:
+Si la persona elimina el código antes de enviar el primer mensaje, el QR/Baileys no tiene una clave determinística para unir ese remitente con una intención concreta. TrueLead no hace una asociación heurística que pueda atribuir el lead al proyecto equivocado.
 
-```html
-<a href="#" data-truelead-whatsapp>Enviar WhatsApp</a>
-```
-
-El SDK pedirá un código al backend, armará el mensaje y abrirá WhatsApp.
-
-## Webhook futuro para WhatsApp
-
-Cuando tengamos el conector real de WhatsApp por QR o Cloud API, debe llamar:
-
-```http
-POST /api/webhooks/whatsapp/message
-x-truelead-secret: WHATSAPP_WEBHOOK_SECRET
-Content-Type: application/json
-
-{
-  "from": "5491100000000",
-  "text": "Hola, mi código es: TL-4F9K2"
-}
-```
-
-## Nota importante sobre WhatsApp QR
-
-Esta versión deja preparada la app y el flujo completo, pero la conexión real por QR todavía queda como módulo siguiente. El panel incluye estado/QR demo y el webhook ya está listo para que conectemos Baileys o WhatsApp Cloud API después.
-
-## Despliegue en Render
-
-El repo incluye `render.yaml`.
-
-Variables mínimas en Render:
-
-```env
-NODE_ENV=production
-DATA_FILE=/var/data/truelead-db.json
-APP_URL=https://truelead.com.ar
-CORS_ORIGIN=https://truelead.com.ar,https://www.truelead.com.ar
-ADMIN_EMAIL=tu-email
-ADMIN_PASSWORD=tu-password
-JWT_SECRET=generar_un_secreto
-WHATSAPP_WEBHOOK_SECRET=generar_otro_secreto
-```
-
-
-
-## Cambios de esta versión
-
-### Separación de paneles
-
-- `login.html`: acceso cliente/agencia.
-- `register.html`: registro público de agencias/clientes TrueLead.
-- `app.html`: panel de cliente/agencia para clientes, proyectos, WhatsApp, leads, Meta CAPI y Mi Plan.
-- `admin-login.html`: acceso exclusivo al backoffice interno.
-- `admin.html`: backoffice TrueLead para validar cuentas, pagos, planes y vencimientos.
-
-### Pricing ARS/USD
-
-La landing consulta:
-
-```txt
-GET /api/public/pricing
-```
-
-Si detecta Argentina, muestra precios en ARS. Si no, muestra USD.
-
-El valor de conversión se configura desde Render con:
-
-```env
-TRUELEAD_USD_ARS_RATE=1200
-```
-
-Para modificar los precios en pesos:
-1. Ir al servicio en Render.
-2. Environment.
-3. Cambiar `TRUELEAD_USD_ARS_RATE`.
-4. Redeploy.
-
-### Backoffice de planes
-
-El admin puede:
-- ver precios calculados por plan,
-- activar/suspender agencias,
-- cargar pagos manuales,
-- aprobar o rechazar pagos,
-- cambiar el plan y vencimiento de una agencia.
-
-
-
-## Versión con WhatsApp/Baileys + comprobantes
-
-Esta versión agrega un conector real preparado con Baileys.
-
-### Qué hace
-
-- Genera QR real desde el panel de agencia.
-- Guarda sesión en disco persistente.
-- Escucha mensajes entrantes de WhatsApp.
-- Detecta códigos `TL-XXXXX`.
-- Confirma leads automáticamente cuando entra un mensaje con código.
-- Envía `Lead` a Meta CAPI si el proyecto tiene Pixel ID y CAPI token.
-- Detecta imágenes, documentos, videos, audios o stickers como posible comprobante.
-- Registra esos comprobantes en la sección **Comprobantes** del panel.
-- Permite validar manualmente la compra desde TrueLead.
-- No guarda conversaciones completas.
-- No descarga archivos multimedia en esta versión; solo registra el evento para evitar inflar la base.
-
-### Variables nuevas
-
-```env
-WHATSAPP_SESSION_DIR=/var/data/whatsapp-sessions
-WHATSAPP_AUTO_RESTORE=false
-WHATSAPP_DISABLE_RECONNECT=false
-WHATSAPP_QR_WAIT_MS=25000
-WHATSAPP_LOG_LEVEL=silent
-WHATSAPP_ALLOW_DEMO_CONNECT=true
-```
-
-### Flujo de tracking
-
-```txt
-Landing crea prelead TL-XXXXX
-Usuario manda WhatsApp con ese código
-Baileys detecta el mensaje
-TrueLead marca Lead real
-TrueLead intenta mandar Lead a Meta CAPI
-
-Si después el usuario envía imagen/PDF/documento:
-TrueLead registra Comprobante recibido
-La agencia valida manualmente la compra desde el panel
-TrueLead muestra Purchase/compra confirmada dentro del sistema
-```
-
-### Importante
-
-La compra confirmada queda registrada en TrueLead. En esta versión no se manda automáticamente `Purchase` a Meta, porque conviene validar el comprobante antes.
-
-
-## Notas de esta actualización
-
-- `login.html` ya no muestra el acceso al backoffice administrador.
-- Un usuario administrador puede ingresar desde `login.html` y entrar al panel cliente/agencia (`app.html`).
-- `admin-login.html` queda como acceso interno separado para administradores.
-- La cuenta base de TrueLead queda preparada como `trueleadsite@gmail.com`.
-- Se agregó servicio de emails para avisos de registro pendiente, activación/suspensión de cuenta, pagos aprobados/rechazados y cambios de plan.
-- Si no configurás `SMTP_PASS`, el sistema no rompe: registra los emails como `skipped_missing_smtp` y los deja logueados.
-
-### Email en Render
-
-Para enviar emails reales desde `trueleadsite@gmail.com`, configurar en Render:
-
-```env
-SMTP_HOST=smtp.gmail.com
-SMTP_PORT=465
-SMTP_SECURE=true
-SMTP_USER=trueleadsite@gmail.com
-SMTP_PASS=contraseña_de_aplicación_de_gmail
-MAIL_FROM=trueleadsite@gmail.com
-TRUELEAD_CONTACT_EMAIL=trueleadsite@gmail.com
-```
-
-En Gmail no conviene usar la contraseña normal de la cuenta; usá contraseña de aplicación.
-
-
-## Cambios versión 1.3.0
-
-- Registro con activación por email mediante botón.
-- La cuenta entra en Free automáticamente al verificar el email; Starter o superior habilita medición real.
-- Emails HTML con estética TrueLead.
-- El login de cliente/agencia ya no depende de activación manual del admin.
-- Los proyectos usan el WhatsApp vinculado por QR como destino real.
-- El SDK genera un código único por intento/persona y guarda `visitorId`.
-- Baileys registra mensajes entrantes mínimos para estadísticas sin guardar chats completos.
-- Leads muestra celular parcial, mensajes entrantes, comprobantes, ventas y % de compra.
-- Métricas por rango: hoy, 7 días, 30 días, todo o fecha personalizada.
-- Dashboard calcula tasa de lead real y tasa de venta: compras validadas / leads reales.
-
-### Variable importante nueva
-
-Para que el botón de activación del email apunte al dominio correcto, configurar en Render:
-
-```env
-APP_URL=https://TU-SERVICIO.onrender.com
-```
-
-Cuando el dominio esté listo, reemplazar por:
-
-```env
-APP_URL=https://app.truelead.com.ar
-```
-
-## Public domain + app domain
-
-If the public website is deployed on Netlify at `truelead.com.ar`, frontend requests now automatically use:
-
-```txt
-https://app.truelead.com.ar
-```
-
-This fixes registration/login from the public site. Make sure Render has:
-
-```env
-CORS_ORIGIN=https://app.truelead.com.ar,https://truelead.com.ar,https://www.truelead.com.ar
-APP_URL=https://app.truelead.com.ar
-```
-
-Netlify also includes `frontend/_redirects` as an extra proxy fallback for `/api/*`.
-
-
-## Versión 1.4.0 — WhatsApps por cliente y proyectos vinculados
-
-Cambios principales:
-
-- Un cliente puede tener uno o varios WhatsApps vinculados.
-- Cada WhatsApp tiene cliente, nombre interno, estado, número detectado y QR propio.
-- Al crear un proyecto se selecciona un WhatsApp vinculado; ya no se usa un número manual.
-- El SDK soporta mensajes personalizados por botón con `data-truelead-message`.
-- El SDK soporta `data-truelead-source` para medir qué botón generó el lead.
-- El código `TL-XXXXXX` sigue siendo único por click/persona y lo genera TrueLead.
-- Baileys asocia mensajes entrantes, leads y comprobantes al WhatsApp vinculado correspondiente.
-- Se eliminaron textos viejos de “QR demo”.
-
-Ejemplo de botón para landing:
+## SDK
 
 ```html
 <a
   href="#"
   data-truelead-whatsapp
   data-truelead-source="hero"
-  data-truelead-message="Hola, quiero recibir información. Mi código es: {{code}}">
+  data-truelead-message="Hola, quiero información. Mi código es: {{code}}">
   Enviar WhatsApp
 </a>
 
@@ -316,89 +80,110 @@ Ejemplo de botón para landing:
 </script>
 ```
 
-El texto `{{code}}` se reemplaza automáticamente por el código real generado para esa persona.
-
-
-## Fix SDK externo / landings
-
-Esta versión permite que el SDK de TrueLead se cargue desde landings externas, por ejemplo:
-
-```html
-<script
-  src="https://app.truelead.com.ar/sdk/truelead.js"
-  data-project="tl_xxxxx"
-  data-api="https://app.truelead.com.ar">
-</script>
-```
-
-Cambios técnicos:
-- `Cross-Origin-Resource-Policy` queda en `cross-origin`.
-- `/sdk/*` responde con headers públicos.
-- `/api/preleads` acepta CORS desde landings externas.
-- El panel y endpoints privados siguen usando `CORS_ORIGIN`.
-
-Para URLs públicas propias, mantener en Render:
-
-```env
-APP_URL=https://app.truelead.com.ar
-CORS_ORIGIN=https://app.truelead.com.ar,https://truelead.com.ar,https://www.truelead.com.ar
-```
-
-No hace falta agregar cada landing a `CORS_ORIGIN` para crear preleads, porque `/api/preleads` es el endpoint público del SDK.
-
-## Dominios autorizados por proyecto
-
-El campo **Dominios autorizados de landing** del proyecto ahora funciona como whitelist real del SDK.
-Podés cargar uno o varios dominios separados por salto de línea, coma, punto y coma o espacio, por ejemplo:
+En el proyecto hay que autorizar los orígenes exactos de las landings. Se admite uno por línea y wildcard de subdominio, por ejemplo:
 
 ```txt
-https://youwin-psi.vercel.app
 https://cliente.com
 https://www.cliente.com
-*.cliente.com
+*.campanas.cliente.com
 ```
 
-Cuando una landing llama a `POST /api/preleads`, TrueLead verifica el `Origin`/`Referer` contra esos dominios.
-Si el dominio no coincide, no crea el prelead ni genera código TL. Esto permite usar el SDK en landings externas sin editar `CORS_ORIGIN` en Render para cada cliente.
+## Anuncios que abren WhatsApp directamente
 
-## Fix WhatsApp Baileys number suffix
+1. Crear/configurar la app de Meta y WhatsApp Cloud API.
+2. En Render, cargar `META_APP_SECRET` y un `META_WHATSAPP_VERIFY_TOKEN` aleatorio.
+3. Registrar como callback `https://app.truelead.com.ar/api/webhooks/meta/whatsapp` y suscribir el campo `messages`.
+4. En el proyecto TrueLead elegir `cloud_api` o `hybrid`.
+5. Cargar Dataset ID, CAPI token, WABA ID y Phone Number ID.
+6. Si varios proyectos comparten número, cargar los `source_id` de sus anuncios para desambiguar.
 
-- Se normaliza el JID propio de Baileys antes de guardarlo como número público.
-- Corrige casos como `5491124649559:2@s.whatsapp.net`, que antes terminaban como `54911246495592`.
-- En el arranque se reparan sesiones/proyectos ya guardados con ese formato incorrecto para que el SDK abra `wa.me` con el número real.
+El endpoint de verificación responde al challenge de Meta y los POST se aceptan solo si la firma HMAC del body original coincide. Los mensajes reintentados se deduplican por `message.id`.
 
+En el modo directo, TrueLead conoce el chat cuando llega el webhook, pero no recibe un feed completo de personas que tocaron el anuncio y abandonaron antes de escribir. Por eso el panel no mezcla esos chats con el denominador de “Intenciones de landing”: la comparación contra clics/resultados directos se hace con la métrica nativa de Meta.
 
-## Fix navbar sesión
-- La home detecta sesión activa por localStorage/cookie y reemplaza Iniciar sesión/Crear cuenta por Ver panel/Cerrar sesión.
-- Se agregó logout.html para limpiar sesión en app.truelead.com.ar y cookies compartidas del dominio.
-- Login/Register redirigen al panel si ya hay sesión activa guardada.
+## Ejecutar local
 
+Requiere Node.js 20 o superior.
 
-## URLs limpias
+```bash
+npm ci
+cp .env.example .env
+npm start
+```
 
-Este build sirve rutas limpias desde Express:
+Abrir `http://localhost:3000`. Los valores de desarrollo de `.env.example` no se aceptan cuando `NODE_ENV=production`.
 
-- `/` → home pública
-- `/login` → login agencia
-- `/register` → registro
-- `/panel` → panel agencia
-- `/admin` → backoffice
-- `/admin-login` → login admin
-- `/logout` → cierre de sesión
+## Variables críticas de producción
 
-Las URLs viejas con `.html` redirigen automáticamente a su equivalente limpio.
+```env
+NODE_ENV=production
+APP_URL=https://app.truelead.com.ar
+CORS_ORIGIN=https://app.truelead.com.ar,https://truelead.com.ar,https://www.truelead.com.ar
 
+ADMIN_EMAIL=tu-email
+ADMIN_PASSWORD=secreto-aleatorio-largo
+JWT_SECRET=secreto-aleatorio-de-32-caracteres-o-mas
+WHATSAPP_WEBHOOK_SECRET=secreto-aleatorio-de-24-caracteres-o-mas
+DATA_ENCRYPTION_KEY=clave-estable-de-32-caracteres-o-mas
 
-## Plan Free y límites comerciales
+DATABASE_URL=postgresql://...
+DATABASE_SSL=true
+WHATSAPP_SESSION_DIR=/var/data/whatsapp-sessions
+WHATSAPP_AUTO_RESTORE=true
+WHATSAPP_ALLOW_DEMO_CONNECT=false
 
-Las cuentas nuevas ahora se crean en plan `free`. Free permite iniciar sesión y ver el panel, pero no permite crear clientes, crear proyectos, vincular WhatsApp, usar SDK/CAPI ni exportar bases. El administrador debe actualizar la cuenta a Starter o superior para activar medición real.
+META_API_VERSION=v26.0
+META_QUEUE_MAX_ATTEMPTS=6
+```
 
-Límites actuales:
+Podés generar secretos con, por ejemplo, `openssl rand -base64 48`. Guardá `DATA_ENCRYPTION_KEY` en un gestor de secretos y en un backup seguro: cambiarla sin migrar los datos vuelve ilegibles los tokens existentes.
 
-- Free: vista previa, 0 clientes, 0 proyectos, 0 WhatsApps.
-- Starter: 1 cliente, hasta 5 proyectos, 1 WhatsApp total por agencia.
-- Pro: hasta 5 clientes, 25 proyectos, 5 WhatsApps totales por agencia.
-- Agency: hasta 20 clientes, 100 proyectos, 20 WhatsApps totales por agencia.
-- Enterprise: flexible.
+Para Gmail se recomienda una contraseña de aplicación:
 
-El límite de WhatsApps es por agencia/cuenta total. Cada WhatsApp pertenece a un cliente y puede reutilizarse en varios proyectos del mismo cliente.
+```env
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=465
+SMTP_SECURE=true
+SMTP_USER=trueleadsite@gmail.com
+SMTP_PASS=contraseña-de-aplicación
+MAIL_FROM=trueleadsite@gmail.com
+```
+
+## Render
+
+`render.yaml` crea un servicio web con disco persistente. Antes del primer deploy de esta versión hay que cargar todos los valores marcados `sync: false`; el servidor se detiene deliberadamente si faltan secretos críticos.
+
+`ADMIN_PASSWORD` es autoritativa: al arrancar, TrueLead actualiza el hash de la cuenta que coincide con `ADMIN_EMAIL`. Esto también reemplaza de forma segura una contraseña administradora heredada del MVP.
+
+Recomendaciones operativas:
+
+- Ejecutar una sola instancia mientras se use Baileys y el estado PostgreSQL en formato snapshot.
+- Mantener `/var/data/whatsapp-sessions` en disco persistente.
+- Configurar PostgreSQL para el estado principal; reservar JSON para desarrollo o recuperación simple.
+- Hacer backups de base y sesiones antes de actualizar.
+- No activar `WHATSAPP_ALLOW_DEMO_CONNECT` en producción.
+- Probar CAPI con `Test Event Code` antes de enviar tráfico real.
+
+## Seguridad y datos
+
+TrueLead guarda datos mínimos para atribución: código, proyecto, timestamps, IP/user-agent para CAPI, identificadores `_fbp`/`_fbc`, teléfono o hash cuando WhatsApp lo provee, vista previa limitada y metadatos del comprobante. No descarga adjuntos ni conserva el historial completo del chat.
+
+Antes de comercializar hay que publicar una política de privacidad y términos con la razón social, CUIT/domicilio y canal legal del responsable real. También hay que definir y automatizar el plazo de retención; `DATA_RETENTION_DAYS` queda documentado, pero la eliminación programada requiere una política aprobada antes de activarse.
+
+Baileys es un conector de terceros basado en WhatsApp Web, no la API oficial de WhatsApp Business. Para una operación con SLA, atribución directa de anuncios o mayor estabilidad, la ruta recomendada es WhatsApp Cloud API.
+
+## Verificación
+
+```bash
+npm test
+npm run check
+npm audit --omit=dev
+```
+
+La suite cubre formato y dedupe de códigos, normalización de Baileys/LID, whitelist de dominios, cifrado, vencimiento de planes, payload website, payload Business Messaging y el caso de reentrega de un mismo mensaje sin doble conversión.
+
+## Documentación adicional
+
+- [API](docs/API.md)
+- [Variables de ejemplo](.env.example)
+- [Blueprint de Render](render.yaml)

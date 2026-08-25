@@ -8,7 +8,7 @@ import {
   nowIso,
   sha256
 } from '../lib/utils.js';
-import { sendMetaLeadEvent } from './metaCapi.service.js';
+import { conversionQueue } from './conversionQueue.service.js';
 
 function getPhoneHash(phone) {
   const normalized = normalizeLeadPhone(phone);
@@ -82,6 +82,7 @@ export async function confirmPreleadByCode({
   const normalizedJid = cleanString(fromJid, 180);
   const phoneHash = getSenderHash({ phone: normalizedPhone, lid: normalizedLid });
 
+  const wasConfirmed = ['confirmed', 'sent_to_meta', 'payment_proof_received'].includes(prelead.status);
   prelead.status = prelead.status === 'sent_to_meta' ? prelead.status : 'confirmed';
   prelead.confirmedAt = prelead.confirmedAt || nowIso();
   prelead.whatsappFromLast4 = phoneLast4(normalizedPhone) || prelead.whatsappFromLast4 || '';
@@ -98,19 +99,29 @@ export async function confirmPreleadByCode({
   prelead.updatedAt = nowIso();
 
   let metaResult = null;
-  if (sendToMeta) {
-    metaResult = await sendMetaLeadEvent({ project, prelead, phone: normalizedPhone, testEventCode });
+  if (sendToMeta && project && prelead.metaStatus !== 'sent') {
+    const job = await conversionQueue.enqueue({
+      agencyId: prelead.agencyId,
+      projectId: prelead.projectId,
+      preleadId: prelead.id,
+      eventName: 'Lead',
+      testEventCode
+    });
+    metaResult = { queued: true, jobId: job.id, status: job.status, testEventCode: cleanString(testEventCode, 120) };
     prelead.metaResponse = metaResult;
-    prelead.metaStatus = metaResult?.ok ? 'sent' : (metaResult?.skipped ? 'skipped' : 'error');
-    if (metaResult?.ok) prelead.status = 'sent_to_meta';
+    if (prelead.metaStatus !== 'sent') prelead.metaStatus = job.status === 'sent' ? 'sent' : 'queued';
   }
 
-  pushEvent({
-    agencyId: prelead.agencyId,
-    projectId: prelead.projectId,
-    type: 'lead_confirmed',
-    message: `Lead ${normalizedCode} confirmado${prelead.metaStatus === 'sent' ? ' y enviado a Meta' : ''}.`
-  });
+  if (!wasConfirmed) {
+    pushEvent({
+      agencyId: prelead.agencyId,
+      projectId: prelead.projectId,
+      type: 'lead_confirmed',
+      message: metaResult
+        ? `Lead ${normalizedCode} confirmado y encolado para Meta.`
+        : `Lead ${normalizedCode} confirmado sin envío a Meta.`
+    });
+  }
 
   await db.save();
 
@@ -119,11 +130,14 @@ export async function confirmPreleadByCode({
 
 function findRecentLeadByPhone({ agencyId, phoneHash, whatsappSessionId = '', clientId = '' }) {
   if (!phoneHash) return null;
+  const associationDays = Math.max(1, Math.min(365, Number(process.env.LEAD_ASSOCIATION_WINDOW_DAYS || 30)));
+  const cutoff = Date.now() - associationDays * 24 * 60 * 60 * 1000;
 
   return [...db.data.preleads]
     .filter((lead) =>
       lead.agencyId === agencyId &&
       lead.whatsappFromHash === phoneHash &&
+      new Date(lead.updatedAt || lead.confirmedAt || lead.createdAt || 0).getTime() >= cutoff &&
       (!whatsappSessionId || !lead.whatsappSessionId || lead.whatsappSessionId === whatsappSessionId) &&
       (!clientId || !lead.clientId || lead.clientId === clientId) &&
       ['confirmed', 'sent_to_meta', 'payment_proof_received', 'intent'].includes(lead.status)
@@ -134,7 +148,9 @@ function findRecentLeadByPhone({ agencyId, phoneHash, whatsappSessionId = '', cl
 export async function registerIncomingWhatsAppMessage({
   agencyId,
   clientId = '',
+  projectId = '',
   whatsappSessionId = '',
+  preleadId = '',
   messageId = '',
   from = '',
   fromLid = '',
@@ -145,16 +161,35 @@ export async function registerIncomingWhatsAppMessage({
   mimeType = '',
   fileName = '',
   hasMedia = false,
+  metaPhoneNumberId = '',
+  whatsappBusinessAccountId = '',
+  allowPhoneAssociation = true,
   source = 'baileys'
 }) {
+  const normalizedMessageId = cleanString(messageId, 200);
+  if (normalizedMessageId) {
+    const duplicate = db.data.whatsappMessages.find((message) =>
+      message.agencyId === agencyId &&
+      message.externalMessageId === normalizedMessageId &&
+      (!whatsappSessionId || message.whatsappSessionId === whatsappSessionId)
+    );
+    if (duplicate) {
+      return { ok: true, duplicate: true, message: duplicate, lead: duplicate.preleadId
+        ? db.data.preleads.find((lead) => lead.id === duplicate.preleadId) || null
+        : null };
+    }
+  }
+
   const normalizedPhone = normalizeLeadPhone(from);
   const normalizedLid = cleanString(fromLid, 160);
   const normalizedJid = cleanString(fromJid, 180);
   const phoneHash = getSenderHash({ phone: normalizedPhone, lid: normalizedLid });
   const code = extractLeadCode(text);
-  let prelead = code ? db.data.preleads.find((l) => l.code === code && l.agencyId === agencyId) : null;
+  let prelead = preleadId
+    ? db.data.preleads.find((lead) => lead.id === preleadId && lead.agencyId === agencyId)
+    : (code ? db.data.preleads.find((lead) => lead.code === code && lead.agencyId === agencyId) : null);
 
-  if (!prelead && phoneHash) {
+  if (!prelead && phoneHash && allowPhoneAssociation) {
     prelead = findRecentLeadByPhone({ agencyId, phoneHash, whatsappSessionId, clientId });
   }
 
@@ -168,10 +203,10 @@ export async function registerIncomingWhatsAppMessage({
     agencyId,
     whatsappSessionId: whatsappSessionId || prelead?.whatsappSessionId || '',
     clientId: prelead?.clientId || clientId || null,
-    projectId: prelead?.projectId || null,
+    projectId: prelead?.projectId || projectId || null,
     preleadId: prelead?.id || null,
     code: prelead?.code || code || '',
-    externalMessageId: cleanString(messageId, 200),
+    externalMessageId: normalizedMessageId,
     fromHash: phoneHash,
     fromLast4: phoneLast4(normalizedPhone),
     fromPhone: normalizedPhone,
@@ -182,6 +217,8 @@ export async function registerIncomingWhatsAppMessage({
     hasMedia,
     mimeType: cleanString(mimeType, 160),
     fileName: cleanString(fileName, 220),
+    metaPhoneNumberId: cleanString(metaPhoneNumberId, 120),
+    whatsappBusinessAccountId: cleanString(whatsappBusinessAccountId, 120),
     textPreview: cleanString(text, 180),
     detectedEvent,
     source,
@@ -189,9 +226,9 @@ export async function registerIncomingWhatsAppMessage({
   });
 
   let leadResult = null;
-  if (code && prelead) {
+  if ((code || preleadId) && prelead) {
     leadResult = await confirmPreleadByCode({
-      code,
+      code: prelead.code,
       phone: normalizedPhone,
       lid: normalizedLid,
       fromJid: normalizedJid,
@@ -225,6 +262,7 @@ export async function registerIncomingWhatsAppMessage({
     purchase = await registerPaymentProof({
       agencyId,
       clientId,
+      projectId,
       whatsappSessionId,
       phone: normalizedPhone,
       lid: normalizedLid,
@@ -237,16 +275,21 @@ export async function registerIncomingWhatsAppMessage({
       source,
       messageId,
       prelead,
+      allowPhoneAssociation,
       messageRecordId: messageRecord.id
     });
   }
 
-  const project = prelead ? db.data.projects.find((p) => p.id === prelead.projectId) : null;
-  const client = prelead ? db.data.clients.find((c) => c.id === prelead.clientId) : null;
+  const resolvedProjectId = prelead?.projectId || projectId || '';
+  const project = resolvedProjectId ? db.data.projects.find((p) => p.id === resolvedProjectId && p.agencyId === agencyId) : null;
+  const resolvedClientId = prelead?.clientId || clientId || '';
+  const client = resolvedClientId
+    ? db.data.clients.find((c) => c.id === resolvedClientId && c.agencyId === agencyId)
+    : null;
 
   pushEvent({
     agencyId,
-    projectId: prelead?.projectId || null,
+    projectId: project?.id || null,
     type: 'incoming_message',
     message: `${messageType}${code ? ` con código ${code}` : ''}${countsAsPaymentProof ? ' con comprobante' : (hasMedia ? ' con archivo ignorado como comprobante' : '')}.`
   });
@@ -267,6 +310,7 @@ export async function registerIncomingWhatsAppMessage({
 export async function registerPaymentProof({
   agencyId,
   clientId = '',
+  projectId = '',
   whatsappSessionId = '',
   phone = '',
   lid = '',
@@ -279,6 +323,7 @@ export async function registerPaymentProof({
   source = 'manual',
   messageId = '',
   prelead = null,
+  allowPhoneAssociation = true,
   messageRecordId = null
 }) {
   const normalizedPhone = normalizeLeadPhone(phone);
@@ -291,17 +336,18 @@ export async function registerPaymentProof({
     prelead = db.data.preleads.find((l) => l.code === code && l.agencyId === agencyId);
   }
 
-  if (!prelead && phoneHash) {
+  if (!prelead && phoneHash && allowPhoneAssociation) {
     prelead = findRecentLeadByPhone({ agencyId, phoneHash, whatsappSessionId, clientId });
   }
 
-  const project = prelead ? db.data.projects.find((p) => p.id === prelead.projectId) : null;
+  const resolvedProjectId = prelead?.projectId || projectId || '';
+  const project = resolvedProjectId ? db.data.projects.find((p) => p.id === resolvedProjectId && p.agencyId === agencyId) : null;
 
   const purchase = await db.insert('purchases', {
     agencyId,
     whatsappSessionId: whatsappSessionId || prelead?.whatsappSessionId || '',
     clientId: prelead?.clientId || clientId || null,
-    projectId: prelead?.projectId || null,
+    projectId: prelead?.projectId || project?.id || null,
     preleadId: prelead?.id || null,
     code: prelead?.code || code || '',
     whatsappFromHash: phoneHash,
@@ -356,7 +402,9 @@ export async function updatePurchaseStatus({
   agencyId,
   status,
   notes = '',
-  userId = ''
+  userId = '',
+  value = 0,
+  currency = 'ARS'
 }) {
   const purchase = db.data.purchases.find((p) => p.id === purchaseId && (!agencyId || p.agencyId === agencyId));
   if (!purchase) {
@@ -368,9 +416,14 @@ export async function updatePurchaseStatus({
     return { ok: false, status: 400, error: 'Estado de comprobante inválido.' };
   }
 
+  const previousStatus = purchase.status;
   purchase.status = status;
   purchase.validationStatus = status === 'purchase_confirmed' ? 'approved' : (status === 'proof_received' ? 'pending' : status);
   purchase.notes = cleanString(notes, 1000);
+  purchase.value = Number.isFinite(Number(value)) ? Math.max(0, Number(value)) : Number(purchase.value || 0);
+  purchase.value = Math.min(purchase.value, 1_000_000_000_000);
+  const requestedCurrency = cleanString(currency || purchase.currency || 'ARS', 8).toUpperCase();
+  purchase.currency = /^[A-Z]{3}$/.test(requestedCurrency) ? requestedCurrency : 'ARS';
   purchase.validatedAt = status === 'proof_received' ? null : nowIso();
   purchase.validatedBy = status === 'proof_received' ? null : userId;
   purchase.updatedAt = nowIso();
@@ -391,5 +444,30 @@ export async function updatePurchaseStatus({
 
   await db.save();
 
-  return { ok: true, purchase, prelead };
+  let metaJob = null;
+  const hasPurchaseJob = (db.data.conversionJobs || []).some((job) =>
+    job.purchaseId === purchase.id && job.eventName === 'Purchase'
+  );
+  if (
+    status === 'purchase_confirmed' &&
+    prelead?.projectId &&
+    purchase.value > 0 &&
+    (previousStatus !== 'purchase_confirmed' || !hasPurchaseJob)
+  ) {
+    metaJob = await conversionQueue.enqueue({
+      agencyId: purchase.agencyId,
+      projectId: prelead.projectId,
+      preleadId: prelead.id,
+      purchaseId: purchase.id,
+      eventName: 'Purchase',
+      value: purchase.value,
+      currency: purchase.currency
+    });
+  } else if (status === 'purchase_confirmed' && purchase.value <= 0) {
+    purchase.metaStatus = 'skipped';
+    purchase.metaSkipReason = 'Compra validada sin importe; no se envió Purchase a Meta.';
+    await db.save();
+  }
+
+  return { ok: true, purchase, prelead, metaJob };
 }

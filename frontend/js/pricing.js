@@ -3,6 +3,12 @@
   const cards = document.querySelectorAll('[data-price-plan]');
   if (!cards.length) return;
 
+  function escapeHtml(value) {
+    return String(value ?? '').replace(/[&<>'"]/g, (char) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;'
+    })[char]);
+  }
+
   function guessCountry() {
     try {
       const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
@@ -13,12 +19,12 @@
   }
 
   function renderPlan(card, plan) {
-    const suffix = plan.displaySuffix ? `<span>${plan.displaySuffix}</span>` : '';
+    const suffix = plan.displaySuffix ? `<span>${escapeHtml(plan.displaySuffix)}</span>` : '';
     card.querySelector('[data-plan-name]').textContent = plan.name;
     card.querySelector('[data-plan-title]').textContent = plan.title;
-    card.querySelector('[data-plan-price]').innerHTML = `${plan.displayPrice}${suffix}`;
+    card.querySelector('[data-plan-price]').innerHTML = `${escapeHtml(plan.displayPrice)}${suffix}`;
     const ul = card.querySelector('[data-plan-features]');
-    ul.innerHTML = plan.features.map(feature => `<li>${feature}</li>`).join('');
+    ul.innerHTML = plan.features.map(feature => `<li>${escapeHtml(feature)}</li>`).join('');
   }
 
   try {
