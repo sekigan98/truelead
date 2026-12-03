@@ -706,12 +706,12 @@ export class WhatsAppBaileysManager {
         source: 'baileys'
       });
 
-      if (result?.purchase && !result.duplicate && proofAnalysisEnabled(session.agencyId)) {
+      if (result?.purchase && !result.duplicate && proofAnalysisEnabled(agency)) {
         const purchase = result.purchase;
         purchase.proofAnalysis = { status: 'processing' };
         await db.save();
         const sock = this.instances.get(runtimeKey(session.agencyId, session.id))?.sock;
-        purchase.proofAnalysis = await analyzeProof({ agencyId: session.agencyId, mimeType: content.mimeType, declaredSize: content.mediaSize,
+        purchase.proofAnalysis = await analyzeProof({ agency: db.data.agencies.find(item => item.id === session.agencyId), mimeType: content.mimeType, declaredSize: content.mediaSize,
           loadStream: () => downloadMediaMessage(message, 'stream', {}, sock ? { logger: pino({ level: 'silent' }), reuploadRequest: sock.updateMediaMessage.bind(sock) } : undefined) });
         await db.save();
       }

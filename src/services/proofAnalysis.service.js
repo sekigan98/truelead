@@ -1,10 +1,13 @@
+import { getPlanCapabilities, hasActiveEntitlement } from '../lib/pricing.js';
+
 // Optional, advisory OCR. Never approves a payment or sends Meta events.
 const maxBytes = 5 * 1024 * 1024;
 const supported = new Set(['image/jpeg', 'image/png', 'application/pdf']);
 let active = 0;
-export function proofAnalysisEnabled(agencyId) {
+export function proofAnalysisEnabled(agency) {
   return Boolean(process.env.PROOF_GEMINI_API_KEY && process.env.PROOF_GEMINI_MODEL &&
-    String(process.env.PROOF_AI_AGENCIES || '').split(',').map(x => x.trim()).includes(agencyId));
+    hasActiveEntitlement(agency) && getPlanCapabilities(agency?.plan).isPaid &&
+    getPlanCapabilities(agency?.plan).canUsePurchases);
 }
 export function normalizeProofAnalysis(raw) {
   const text = (v, limit) => typeof v === 'string' ? v.trim().slice(0, limit) : '';
@@ -14,8 +17,8 @@ export function normalizeProofAnalysis(raw) {
     amount, currency: /^[A-Z]{3}$/.test(currency) ? currency : '',
     date: text(raw?.date, 40), recipient: text(raw?.recipient, 120), reference: text(raw?.reference, 120) };
 }
-export async function analyzeProof({ agencyId, mimeType, loadStream, declaredSize }) {
-  if (!proofAnalysisEnabled(agencyId)) return { status: 'disabled' };
+export async function analyzeProof({ agency, mimeType, loadStream, declaredSize }) {
+  if (!proofAnalysisEnabled(agency)) return { status: 'disabled' };
   if (!supported.has(mimeType) || Number(declaredSize) > maxBytes) return { status: 'unsupported' };
   if (active >= 2) return { status: 'busy' };
   active++;
