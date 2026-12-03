@@ -254,7 +254,7 @@ function metricsFor({ aid, from, to }) {
     p.agencyId === aid && inRange(p, from, to, ['receivedAt', 'createdAt'])
   );
   const purchasesConfirmed = db.data.purchases.filter((p) =>
-    p.agencyId === aid && p.status === 'purchase_confirmed' && inRange(p, from, to, ['validatedAt', 'updatedAt', 'createdAt'])
+    p.agencyId === aid && p.status === 'purchase_confirmed' && inRange(p, from, to, [p.validatedAt ? 'validatedAt' : 'createdAt'])
   );
   const sentToMeta = confirmedLeads.filter((l) => l.metaStatus === 'sent').length;
   const conversionJobs = (db.data.conversionJobs || []).filter((job) =>
@@ -270,6 +270,16 @@ function metricsFor({ aid, from, to }) {
   const clicks = landingIntents.length;
   const confirmed = confirmedLeads.length;
   const totalIncomingMessages = messages.length;
+  const revenueByCurrency = {};
+  for (const purchase of purchasesConfirmed) {
+    const currency = String(purchase.currency || '').toUpperCase();
+    const value = Number(purchase.value);
+    if (!/^[A-Z]{3}$/.test(currency) || !Number.isFinite(value) || value <= 0) continue;
+    const totals = revenueByCurrency[currency] ||= { revenue: 0, count: 0, average: 0 };
+    totals.revenue += value;
+    totals.count++;
+    totals.average = totals.revenue / totals.count;
+  }
   const totalPurchasesConfirmed = purchasesConfirmed.length;
   const buyersConfirmed = new Set(purchasesConfirmed.map((purchase) => purchase.preleadId).filter(Boolean)).size;
   const leadConversionRate = clicks ? Math.round((landingConfirmedCohort.length / clicks) * 1000) / 10 : 0;
@@ -288,6 +298,7 @@ function metricsFor({ aid, from, to }) {
     totalIncomingMessages,
     paymentProofs: purchases.length,
     purchasesConfirmed: totalPurchasesConfirmed,
+    revenueByCurrency,
     buyersConfirmed,
     purchasesPending: purchases.filter((p) => p.status === 'proof_received').length,
     leadConversionRate,
@@ -796,6 +807,7 @@ agencyRouter.get('/purchases', ensureAgencyActive, (req, res) => {
     .map((purchase) => {
       const {
         whatsappFromHash,
+        proofHash,
         whatsappFromLid,
         whatsappFromJid,
         metaResponse,

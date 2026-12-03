@@ -49,6 +49,7 @@ export function extractMetaWhatsAppMessages(payload = {}) {
           mimeType: String(media.mime_type || ''),
           fileName: String(media.filename || ''),
           mediaId: String(media.id || ''),
+          mediaHash: /^[A-Za-z0-9+/]{43}=$/.test(String(media.sha256 || '')) ? Buffer.from(media.sha256, 'base64').toString('hex') : '',
           ctwaClid: String(referral.ctwa_clid || ''),
           sourceId: String(referral.source_id || ''),
           sourceUrl: String(referral.source_url || ''),

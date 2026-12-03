@@ -175,6 +175,8 @@ function renderMetrics() {
   if (conv) conv.textContent = `${metrics.leadConversionRate ?? metrics.conversionRate ?? 0}% landing · ${metrics.directConfirmed ?? 0} directos`;
   const confirmedPurchasesEl = document.querySelector('[data-metric="purchasesConfirmed"]');
   if (confirmedPurchasesEl) confirmedPurchasesEl.textContent = `${metrics.purchasesConfirmed ?? 0} compras validadas`;
+  const totals = Object.entries(metrics.revenueByCurrency || {});
+  set('revenueByCurrency', totals.length ? totals.map(([currency, item]) => `${currency} ${Number(item.revenue).toLocaleString('es-AR', {maximumFractionDigits: 2})} · ticket ${Number(item.average).toLocaleString('es-AR', {maximumFractionDigits: 2})}`).join(' | ') : 'Sin compras con importe');
   const queueSummary = document.querySelector('[data-metric="metaQueueSummary"]');
   if (queueSummary) queueSummary.textContent = `${metrics.metaQueued ?? 0} en cola · ${metrics.metaFailed ?? 0} con error`;
 
@@ -415,9 +417,12 @@ function purchaseRow(purchase) {
   const amount = Number(purchase.value || 0) > 0
     ? `${escapeHtml(purchase.currency || 'ARS')} ${Number(purchase.value).toLocaleString('es-AR')}`
     : '-';
+  const analysis = purchase.proofAnalysis || {};
+  const analysisText = analysis.status === 'review' ? [analysis.isReceipt === false ? 'IA: no parece comprobante' : 'IA: revisar', analysis.amount ? `${analysis.currency || ''} ${analysis.amount}` : '', analysis.date, analysis.recipient, analysis.reference].filter(Boolean).join(' · ') : ({processing: 'IA: analizando', error: 'IA: error, revisar manualmente', busy: 'IA: ocupada, revisar manualmente', unsupported: 'IA: archivo no compatible'})[analysis.status] || '';
   const actions = status === 'proof_received'
     ? `<button class="btn btn-primary btn-small" data-purchase-confirm="${escapeHtml(purchase.id)}">Validar compra</button>
-       <button class="btn btn-danger btn-small" data-purchase-reject="${escapeHtml(purchase.id)}">Rechazar</button>`
+       <button class="btn btn-danger btn-small" data-purchase-reject="${escapeHtml(purchase.id)}">Rechazar</button>
+       <button class="btn btn-secondary btn-small" data-purchase-duplicate="${escapeHtml(purchase.id)}">Duplicado</button>`
     : status === 'purchase_confirmed' && Number(purchase.value || 0) <= 0
       ? `<button class="btn btn-secondary btn-small" data-purchase-confirm="${escapeHtml(purchase.id)}">Agregar importe</button>`
       : '<span class="muted">Sin acciones pendientes</span>';
@@ -426,7 +431,7 @@ function purchaseRow(purchase) {
       <td><strong>${escapeHtml(purchase.code || '-')}</strong></td>
       <td>${escapeHtml(purchase.client || '-')}</td>
       <td>${escapeHtml(purchase.project || '-')}</td>
-      <td>${escapeHtml(purchase.proofType || purchase.mimeType || '-')}</td>
+      <td>${escapeHtml(purchase.proofType || purchase.mimeType || '-')}${purchase.possibleDuplicate ? '<small> · Posible duplicado</small>' : ''}${analysisText ? `<small>${escapeHtml(analysisText)}</small>` : ''}</td>
       <td>${amount}</td>
       <td><span class="tag ${TLUtils.statusClass(status)}">${escapeHtml(status)}</span></td>
       <td><span class="tag ${TLUtils.statusClass(purchase.metaStatus)}">${escapeHtml(purchase.metaStatus || '-')}</span></td>
@@ -453,6 +458,7 @@ function renderPurchases() {
     button.addEventListener('click', () => updatePurchase(button.dataset.purchaseConfirm, 'purchase_confirmed'));
   });
 
+  body.querySelectorAll('[data-purchase-duplicate]').forEach(button => button.addEventListener('click', () => updatePurchase(button.dataset.purchaseDuplicate, 'duplicate')));
   body.querySelectorAll('[data-purchase-reject]').forEach((button) => {
     button.addEventListener('click', () => updatePurchase(button.dataset.purchaseReject, 'rejected'));
   });
@@ -684,20 +690,22 @@ async function updatePurchase(id, status) {
 
   if (status === 'purchase_confirmed') {
     const purchase = state.purchases.find((item) => item.id === id);
-    const amountInput = prompt('Monto de la compra (0 valida solo en TrueLead y no envía Purchase a Meta):', String(purchase?.value || 0));
+    const amountInput = prompt('Monto de la compra (0 valida solo en TrueLead y no envía Purchase a Meta):', String(purchase?.value || (purchase?.proofAnalysis?.isReceipt === true ? purchase.proofAnalysis.amount : 0) || 0));
     if (amountInput === null) return;
     value = Number(String(amountInput).replace(',', '.'));
     if (!Number.isFinite(value) || value < 0) {
       return TLUtils.showMessage(messageBox, 'Ingresá un monto válido, igual o mayor que 0.', 'error');
     }
-    const currencyInput = prompt('Moneda ISO de 3 letras:', purchase?.currency || projectCurrency(purchase?.projectId) || 'ARS');
+    const currencyInput = prompt('Moneda ISO de 3 letras:', purchase?.currency || (purchase?.proofAnalysis?.isReceipt === true ? purchase.proofAnalysis.currency : '') || projectCurrency(purchase?.projectId) || 'ARS');
     if (currencyInput === null) return;
     currency = String(currencyInput).trim().toUpperCase();
     if (!/^[A-Z]{3}$/.test(currency)) {
       return TLUtils.showMessage(messageBox, 'Ingresá una moneda ISO válida, por ejemplo ARS o USD.', 'error');
     }
   } else {
-    notes = prompt('Motivo / nota:', 'Comprobante rechazado') || '';
+    const note = prompt('Motivo / nota:', status === 'duplicate' ? 'Comprobante duplicado' : 'Comprobante rechazado');
+    if (note === null) return;
+    notes = note;
   }
 
   try {

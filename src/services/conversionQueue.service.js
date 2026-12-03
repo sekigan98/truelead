@@ -48,7 +48,7 @@ export class ConversionQueue {
     testEventCode = ''
   }) {
     const key = dedupeKey({ eventName, preleadId, purchaseId });
-    const existing = db.data.conversionJobs.find((job) => job.dedupeKey === key && !['failed', 'cancelled'].includes(job.status) && !(eventName === 'Purchase' && job.status === 'skipped'));
+    const existing = db.data.conversionJobs.find((job) => job.agencyId === agencyId && job.dedupeKey === key && !['failed', 'cancelled'].includes(job.status) && !(eventName === 'Purchase' && job.status === 'skipped'));
     if (existing) return existing;
 
     const job = {
@@ -139,7 +139,11 @@ export class ConversionQueue {
     job.status = 'processing';
     job.attempts = Number(job.attempts || 0) + 1;
     job.updatedAt = nowIso();
-    await db.save();
+    try { await db.save(); } catch (error) {
+      job.status = 'retrying';
+      job.nextAttemptAt = nextAttemptDate(job.attempts);
+      throw error;
+    }
 
     const phone = normalizeLeadPhone(prelead.manualPhone || prelead.whatsappFromPhone || prelead.phone || '');
     let result;
@@ -215,6 +219,9 @@ export class ConversionQueue {
       if (!purchase || purchase.status !== 'purchase_confirmed' || !(Number(purchase.value) > 0)) {
         return { ok: false, status: 409, error: 'La compra debe estar validada y tener importe positivo.' };
       }
+    }
+    if (db.data.conversionJobs.some(other => other !== job && other.agencyId === agencyId && other.dedupeKey === job.dedupeKey && ['pending', 'processing', 'retrying', 'sent'].includes(other.status))) {
+      return { ok: false, status: 409, error: 'Ya existe otro envío activo o enviado para esta conversión.' };
     }
     job.status = 'pending';
     job.attempts = 0;

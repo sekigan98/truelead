@@ -238,6 +238,7 @@ export async function processMetaCloudMessage(message) {
     messageType: message.messageType,
     mimeType: message.mimeType,
     fileName: message.fileName,
+    mediaHash: message.mediaHash,
     hasMedia: message.hasMedia,
     metaPhoneNumberId: message.phoneNumberId,
     whatsappBusinessAccountId: message.wabaId || project.metaWabaId,

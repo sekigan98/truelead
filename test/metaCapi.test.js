@@ -5,7 +5,7 @@ import { sendMetaConversionEvent } from '../src/services/metaCapi.service.js';
 
 const encryptionKey = 'meta-test-encryption-key-with-32-plus-characters';
 
-async function captureMetaRequest({ prelead, eventName = 'Lead', purchase = null, value = 0, testEventCode = '' }) {
+async function captureMetaRequest({ prelead, eventName = 'Lead', purchase = null, value = 0, testEventCode = '', responseBody = { events_received: 1 } }) {
   const previousFetch = global.fetch;
   const previousKey = process.env.DATA_ENCRYPTION_KEY;
   const previousVersion = process.env.META_API_VERSION;
@@ -14,7 +14,7 @@ async function captureMetaRequest({ prelead, eventName = 'Lead', purchase = null
   process.env.META_API_VERSION = 'v26.0';
   global.fetch = async (url, options) => {
     captured = { url, options, payload: JSON.parse(options.body) };
-    return { ok: true, status: 200, json: async () => ({ events_received: 1 }) };
+    return { ok: true, status: 200, json: async () => responseBody };
   };
 
   try {
@@ -95,4 +95,10 @@ test('usa LeadSubmitted y business_messaging cuando existe ctwa_clid oficial', a
     whatsapp_business_account_id: '987654321',
     ctwa_clid: 'ARAHofficialclickid'
   });
+});
+
+test('HTTP 200 sin eventos recibidos no se registra como conversión enviada', async () => {
+  const { result } = await captureMetaRequest({ prelead: { id: 'lead_zero' }, responseBody: { events_received: 0 } });
+  assert.equal(result.ok, false);
+  assert.equal(result.retryable, true);
 });

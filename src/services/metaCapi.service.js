@@ -151,6 +151,9 @@ export async function sendMetaConversionEvent({
       };
     }
 
+    if (Number(result.events_received) < 1 || !Number.isFinite(Number(result.events_received))) {
+      return { ok: false, retryable: true, status: response.status, error: 'Meta no confirmó la recepción del evento.', result, eventId: event.event_id };
+    }
     return {
       ok: true,
       status: response.status,

@@ -5,11 +5,14 @@ import pino from 'pino';
 import { nanoid } from 'nanoid';
 import makeWASocket, {
   DisconnectReason,
+  downloadMediaMessage,
   fetchLatestBaileysVersion,
   useMultiFileAuthState
 } from '@whiskeysockets/baileys';
 import { db } from '../lib/db.js';
 import { cleanString, jidToLid, jidToPhone, normalizeLeadPhone, normalizeWhatsAppNumber, isLikelyWhatsAppLidNumber, nowIso } from '../lib/utils.js';
+import { analyzeProof, proofAnalysisEnabled } from './proofAnalysis.service.js';
+import { sendTrueLeadEmail } from './email.service.js';
 import { registerIncomingWhatsAppMessage } from './leadEvents.service.js';
 import { getPlanCapabilities, hasActiveEntitlement } from '../lib/pricing.js';
 
@@ -43,6 +46,8 @@ function getContentInfo(message = {}) {
       type: 'image',
       hasMedia: true,
       mimeType: content.imageMessage.mimetype || 'image/jpeg',
+      mediaHash: Buffer.from(content.imageMessage.fileSha256 || []).toString('hex'),
+      mediaSize: Number(content.imageMessage.fileLength || 0),
       fileName: ''
     };
   }
@@ -53,6 +58,8 @@ function getContentInfo(message = {}) {
       type: 'document',
       hasMedia: true,
       mimeType: content.documentMessage.mimetype || '',
+      mediaHash: Buffer.from(content.documentMessage.fileSha256 || []).toString('hex'),
+      mediaSize: Number(content.documentMessage.fileLength || 0),
       fileName: content.documentMessage.fileName || ''
     };
   }
@@ -235,6 +242,7 @@ export class WhatsAppBaileysManager {
     this.retries = new Map();
     this.closing = false;
     this.activityTimer = null;
+    this.alertsInFlight = new Set();
     this.sessionRoot = getDataRoot();
   }
 
@@ -289,6 +297,7 @@ export class WhatsAppBaileysManager {
     }
 
     for (const purchase of db.data.purchases || []) {
+      if (purchase.proofAnalysis?.status === 'processing') purchase.proofAnalysis = { status: 'error' };
       if (isLikelyWhatsAppLidNumber(purchase.whatsappFromPhone)) {
         purchase.whatsappFromLid = purchase.whatsappFromLid || `${normalizeWhatsAppNumber(purchase.whatsappFromPhone)}@lid`;
         purchase.whatsappFromPhone = '';
@@ -420,9 +429,42 @@ export class WhatsAppBaileysManager {
       if (session.status === 'connected' && instance?.sock?.ws?.isOpen) {
         session.lastConnectionCheckAt = nowIso();
         changed = true;
+      } else if (session.status === 'connected' && !this.starting.has(key) && !this.intentionalDisconnects.has(key)) {
+        this.instances.delete(key);
+        try { instance?.sock?.end?.(); } catch {}
+        session.status = process.env.WHATSAPP_DISABLE_RECONNECT === 'true' ? 'disconnected' : 'reconnecting';
+        session.lastError = 'Conexión local perdida; reconexión programada.';
+        session.updatedAt = nowIso();
+        this.scheduleReconnect(session.agencyId, session.id, key);
+        changed = true;
+      } else if (session.status === 'reconnecting' && !instance && !this.starting.has(key)) {
+        this.scheduleReconnect(session.agencyId, session.id, key);
       }
     }
     if (changed) await db.save();
+    for (const session of db.data.whatsappSessions || []) {
+      if (['reconnecting', 'disconnected', 'logged_out', 'qr'].includes(session.status) && session.lastConnectionCheckAt) {
+        this.notifyConnectionLoss(session).catch(err => console.error('[wa] alert', err.message));
+      }
+    }
+  }
+
+  async notifyConnectionLoss(session) {
+    if (!process.env.SMTP_HOST || !process.env.SMTP_USER || !process.env.SMTP_PASS) return;
+    const key = runtimeKey(session.agencyId, session.id);
+    const now = Date.now();
+    if (this.alertsInFlight.has(key) || now - Date.parse(session.lastConnectionCheckAt) < 300000 || now - (Date.parse(session.lastDisconnectAlertAt) || 0) < 3600000) return;
+    if (!hasWhatsappEntitlement(db.data.agencies.find(a => a.id === session.agencyId))) return;
+    const recipients = [...new Set(db.data.users.filter(u => u.agencyId === session.agencyId && u.status === 'active' && u.role !== 'admin').map(u => u.email).filter(Boolean))];
+    if (!recipients.length) return;
+    this.alertsInFlight.add(key);
+    try {
+      session.lastDisconnectAlertAt = nowIso();
+      await db.save();
+      for (const to of recipients) {
+        await sendTrueLeadEmail({ to, type: 'whatsapp_disconnected', subject: 'TrueLead: revisá tu conexión de WhatsApp', text: `La conexión ${session.label || 'WhatsApp'} lleva al menos 5 minutos sin una comprobación exitosa. Ingresá al panel para revisar su estado y volver a vincular si corresponde.` });
+      }
+    } finally { this.alertsInFlight.delete(key); }
   }
 
   async start({ agencyId, sessionId = '', clientId = '', label = '' }) {
@@ -447,13 +489,14 @@ export class WhatsAppBaileysManager {
       const instance = this.instances.get(key);
       this.instances.delete(key);
       try { instance?.sock?.end?.(); } catch {}
-      await this.updateSession(agencyId, sid, { status: 'disconnected', qrDataUrl: null, lastError: cleanString(error.message, 400) });
+      await this.updateSession(agencyId, sid, { status: process.env.WHATSAPP_DISABLE_RECONNECT === 'true' ? 'disconnected' : 'reconnecting', qrDataUrl: null, lastError: cleanString(error.message, 400) });
       this.scheduleReconnect(agencyId, sid, key, 15000);
       throw error;
     } finally { this.starting.delete(key); }
   }
 
   scheduleReconnect(agencyId, sid, key, delay = 5000) {
+    if (!hasWhatsappEntitlement(db.data.agencies.find(a => a.id === agencyId))) return;
     if (this.closing || this.intentionalDisconnects.has(key) || this.retries.has(key) || process.env.WHATSAPP_DISABLE_RECONNECT === 'true') return;
     const timer = setTimeout(() => {
       this.retries.delete(key);
@@ -572,6 +615,7 @@ export class WhatsAppBaileysManager {
           number,
           device: cleanString(sock.user?.name || 'WhatsApp vinculado', 120),
           lastConnectionCheckAt: nowIso(),
+          lastDisconnectAlertAt: null,
           lastError: ''
         });
 
@@ -657,10 +701,20 @@ export class WhatsAppBaileysManager {
         messageType: content.type || 'unknown',
         mimeType: content.mimeType || '',
         fileName: content.fileName || '',
+        mediaHash: content.mediaHash || '',
         hasMedia: Boolean(content.hasMedia),
         source: 'baileys'
       });
 
+      if (result?.purchase && !result.duplicate && proofAnalysisEnabled(session.agencyId)) {
+        const purchase = result.purchase;
+        purchase.proofAnalysis = { status: 'processing' };
+        await db.save();
+        const sock = this.instances.get(runtimeKey(session.agencyId, session.id))?.sock;
+        purchase.proofAnalysis = await analyzeProof({ agencyId: session.agencyId, mimeType: content.mimeType, declaredSize: content.mediaSize,
+          loadStream: () => downloadMediaMessage(message, 'stream', {}, sock ? { logger: pino({ level: 'silent' }), reuploadRequest: sock.updateMediaMessage.bind(sock) } : undefined) });
+        await db.save();
+      }
       return result;
     } catch (err) {
       console.error('[wa] message handler error', err);

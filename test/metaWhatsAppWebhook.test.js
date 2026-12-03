@@ -57,6 +57,7 @@ test('extrae ctwa_clid y metadatos del webhook oficial', () => {
     mimeType: '',
     fileName: '',
     mediaId: '',
+    mediaHash: '',
     ctwaClid: 'ARAH-click-id',
     sourceId: 'AD_123',
     sourceUrl: 'https://fb.me/ad',

@@ -52,7 +52,7 @@ function isPaymentProofMedia({ messageType = '', mimeType = '', fileName = '' })
 
   // Comprobante válido: foto real o documento/archivo tipo PDF/imagen/documento.
   if (type === 'image') return true;
-  if (type === 'document') return true;
+  if (type === 'document') return mime === 'application/pdf' || /^image\/(jpeg|png|heic|heif)$/.test(mime) || (!mime && /\.(pdf|jpe?g|png|heic|heif)$/.test(name));
 
   return false;
 }
@@ -83,7 +83,7 @@ export async function confirmPreleadByCode({
   const phoneHash = getSenderHash({ phone: normalizedPhone, lid: normalizedLid });
 
   const wasConfirmed = ['confirmed', 'sent_to_meta', 'payment_proof_received'].includes(prelead.status);
-  prelead.status = prelead.status === 'sent_to_meta' ? prelead.status : 'confirmed';
+  prelead.status = wasConfirmed ? prelead.status : 'confirmed';
   prelead.confirmedAt = prelead.confirmedAt || nowIso();
   prelead.whatsappFromLast4 = phoneLast4(normalizedPhone) || prelead.whatsappFromLast4 || '';
   prelead.whatsappFromHash = phoneHash || prelead.whatsappFromHash || '';
@@ -128,7 +128,7 @@ export async function confirmPreleadByCode({
   return { ok: true, lead: prelead, project, meta: metaResult };
 }
 
-function findRecentLeadByPhone({ agencyId, phoneHash, whatsappSessionId = '', clientId = '' }) {
+function findRecentLeadByPhone({ agencyId, phoneHash, whatsappSessionId = '', clientId = '', projectId = '' }) {
   if (!phoneHash) return null;
   const associationDays = Math.max(1, Math.min(365, Number(process.env.LEAD_ASSOCIATION_WINDOW_DAYS || 30)));
   const cutoff = Date.now() - associationDays * 24 * 60 * 60 * 1000;
@@ -137,6 +137,7 @@ function findRecentLeadByPhone({ agencyId, phoneHash, whatsappSessionId = '', cl
     .filter((lead) =>
       lead.agencyId === agencyId &&
       lead.whatsappFromHash === phoneHash &&
+      (!projectId || lead.projectId === projectId) &&
       new Date(lead.updatedAt || lead.confirmedAt || lead.createdAt || 0).getTime() >= cutoff &&
       (!whatsappSessionId || !lead.whatsappSessionId || lead.whatsappSessionId === whatsappSessionId) &&
       (!clientId || !lead.clientId || lead.clientId === clientId) &&
@@ -160,6 +161,7 @@ export async function registerIncomingWhatsAppMessage({
   messageType = 'text',
   mimeType = '',
   fileName = '',
+  mediaHash = '',
   hasMedia = false,
   metaPhoneNumberId = '',
   whatsappBusinessAccountId = '',
@@ -189,8 +191,11 @@ export async function registerIncomingWhatsAppMessage({
     ? db.data.preleads.find((lead) => lead.id === preleadId && lead.agencyId === agencyId)
     : (code ? db.data.preleads.find((lead) => lead.code === code && lead.agencyId === agencyId) : null);
 
+  if (prelead && ((whatsappSessionId && prelead.whatsappSessionId && prelead.whatsappSessionId !== whatsappSessionId) || (clientId && prelead.clientId && prelead.clientId !== clientId) || (projectId && prelead.projectId !== projectId) || (phoneHash && prelead.whatsappFromHash && prelead.whatsappFromHash !== phoneHash))) {
+    prelead = null;
+  }
   if (!prelead && phoneHash && allowPhoneAssociation) {
-    prelead = findRecentLeadByPhone({ agencyId, phoneHash, whatsappSessionId, clientId });
+    prelead = findRecentLeadByPhone({ agencyId, phoneHash, whatsappSessionId, clientId, projectId });
   }
 
   const detectedEvent = code
@@ -226,7 +231,7 @@ export async function registerIncomingWhatsAppMessage({
   });
 
   let leadResult = null;
-  if ((code || preleadId) && prelead) {
+  if (prelead && ((code && prelead.code === code) || preleadId === prelead.id)) {
     leadResult = await confirmPreleadByCode({
       code: prelead.code,
       phone: normalizedPhone,
@@ -272,10 +277,11 @@ export async function registerIncomingWhatsAppMessage({
       messageType,
       mimeType,
       fileName,
+      mediaHash,
       source,
       messageId,
       prelead,
-      allowPhoneAssociation,
+      allowPhoneAssociation: false,
       messageRecordId: messageRecord.id
     });
   }
@@ -320,6 +326,7 @@ export async function registerPaymentProof({
   messageType = 'document',
   mimeType = '',
   fileName = '',
+  mediaHash = '',
   source = 'manual',
   messageId = '',
   prelead = null,
@@ -332,18 +339,25 @@ export async function registerPaymentProof({
   const phoneHash = getSenderHash({ phone: normalizedPhone, lid: normalizedLid });
   const code = extractLeadCode(text);
 
-  if (!prelead && code) {
-    prelead = db.data.preleads.find((l) => l.code === code && l.agencyId === agencyId);
+  if (!prelead && code && allowPhoneAssociation) {
+    prelead = db.data.preleads.find((l) => l.code === code && l.agencyId === agencyId && (!clientId || l.clientId === clientId) && (!projectId || l.projectId === projectId) && (!whatsappSessionId || !l.whatsappSessionId || l.whatsappSessionId === whatsappSessionId) && (!l.whatsappFromHash || l.whatsappFromHash === phoneHash));
   }
 
   if (!prelead && phoneHash && allowPhoneAssociation) {
-    prelead = findRecentLeadByPhone({ agencyId, phoneHash, whatsappSessionId, clientId });
+    prelead = findRecentLeadByPhone({ agencyId, phoneHash, whatsappSessionId, clientId, projectId });
   }
 
   const resolvedProjectId = prelead?.projectId || projectId || '';
   const project = resolvedProjectId ? db.data.projects.find((p) => p.id === resolvedProjectId && p.agencyId === agencyId) : null;
 
+  const externalId = cleanString(messageId, 200);
+  const existing = externalId && db.data.purchases.find(p => p.agencyId === agencyId && p.externalMessageId === externalId && (p.whatsappSessionId || '') === (whatsappSessionId || prelead?.whatsappSessionId || ''));
+  if (existing) return existing;
+  const proofHash = /^[a-f0-9]{64}$/i.test(mediaHash) ? mediaHash.toLowerCase() : '';
+  const possibleDuplicate = proofHash && db.data.purchases.find(p => p.agencyId === agencyId && p.proofHash === proofHash && p.status !== 'rejected');
   const purchase = await db.insert('purchases', {
+    proofHash,
+    possibleDuplicate: Boolean(possibleDuplicate),
     agencyId,
     whatsappSessionId: whatsappSessionId || prelead?.whatsappSessionId || '',
     clientId: prelead?.clientId || clientId || null,
@@ -417,6 +431,9 @@ export async function updatePurchaseStatus({
   }
 
   const previousStatus = purchase.status;
+  if (status === 'purchase_confirmed' && purchase.proofHash && db.data.purchases.some(p => p.id !== purchase.id && p.agencyId === purchase.agencyId && p.proofHash === purchase.proofHash && p.status === 'purchase_confirmed')) {
+    return { ok: false, status: 409, error: 'Ya existe una compra validada con este mismo archivo.' };
+  }
   const amount = Number.isFinite(Number(value)) ? Math.min(1_000_000_000_000, Math.max(0, Number(value))) : Number(purchase.value || 0);
   const requestedCurrency = cleanString(currency || purchase.currency || 'ARS', 8).toUpperCase();
   const nextCurrency = /^[A-Z]{3}$/.test(requestedCurrency) ? requestedCurrency : 'ARS';
