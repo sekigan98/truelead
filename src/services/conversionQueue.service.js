@@ -48,7 +48,7 @@ export class ConversionQueue {
     testEventCode = ''
   }) {
     const key = dedupeKey({ eventName, preleadId, purchaseId });
-    const existing = db.data.conversionJobs.find((job) => job.dedupeKey === key && !['failed', 'cancelled'].includes(job.status));
+    const existing = db.data.conversionJobs.find((job) => job.dedupeKey === key && !['failed', 'cancelled'].includes(job.status) && !(eventName === 'Purchase' && job.status === 'skipped'));
     if (existing) return existing;
 
     const job = {
@@ -109,6 +109,7 @@ export class ConversionQueue {
   }
 
   async process(job) {
+    if (!['pending', 'retrying'].includes(job.status)) return;
     const project = db.data.projects.find((item) => item.id === job.projectId && item.agencyId === job.agencyId);
     const prelead = db.data.preleads.find((item) => item.id === job.preleadId && item.agencyId === job.agencyId);
     const purchase = job.purchaseId
@@ -123,6 +124,18 @@ export class ConversionQueue {
       return;
     }
 
+    if (job.eventName === 'Purchase' && (!purchase || purchase.status !== 'purchase_confirmed' || !(Number(purchase.value) > 0))) {
+      job.status = 'cancelled';
+      job.lastError = 'Compra inexistente, no validada o sin importe.';
+      job.updatedAt = nowIso();
+      if (purchase) purchase.metaStatus = 'cancelled';
+      await db.save();
+      return;
+    }
+    if (job.eventName === 'Purchase') {
+      job.value = Number(purchase.value);
+      job.currency = purchase.currency;
+    }
     job.status = 'processing';
     job.attempts = Number(job.attempts || 0) + 1;
     job.updatedAt = nowIso();
@@ -197,6 +210,12 @@ export class ConversionQueue {
       return { ok: false, status: 409, error: 'El proyecto o lead original ya no existe.' };
     }
 
+    if (job.eventName === 'Purchase') {
+      const purchase = db.data.purchases.find(item => item.id === job.purchaseId && item.agencyId === agencyId);
+      if (!purchase || purchase.status !== 'purchase_confirmed' || !(Number(purchase.value) > 0)) {
+        return { ok: false, status: 409, error: 'La compra debe estar validada y tener importe positivo.' };
+      }
+    }
     job.status = 'pending';
     job.attempts = 0;
     job.nextAttemptAt = nowIso();

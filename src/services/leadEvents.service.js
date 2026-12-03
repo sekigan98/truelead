@@ -109,7 +109,7 @@ export async function confirmPreleadByCode({
     });
     metaResult = { queued: true, jobId: job.id, status: job.status, testEventCode: cleanString(testEventCode, 120) };
     prelead.metaResponse = metaResult;
-    if (prelead.metaStatus !== 'sent') prelead.metaStatus = job.status === 'sent' ? 'sent' : 'queued';
+    if (prelead.metaStatus !== 'sent') prelead.metaStatus = ({sent: 'sent', skipped: 'skipped', retrying: 'retrying', failed: 'error'})[job.status] || 'queued';
   }
 
   if (!wasConfirmed) {
@@ -417,14 +417,31 @@ export async function updatePurchaseStatus({
   }
 
   const previousStatus = purchase.status;
+  const amount = Number.isFinite(Number(value)) ? Math.min(1_000_000_000_000, Math.max(0, Number(value))) : Number(purchase.value || 0);
+  const requestedCurrency = cleanString(currency || purchase.currency || 'ARS', 8).toUpperCase();
+  const nextCurrency = /^[A-Z]{3}$/.test(requestedCurrency) ? requestedCurrency : 'ARS';
+  const jobs = (db.data.conversionJobs || []).filter(job => job.purchaseId === purchase.id && job.eventName === 'Purchase');
+  const changed = status !== previousStatus || amount !== Number(purchase.value || 0) || nextCurrency !== purchase.currency;
+  if (changed && jobs.some(job => ['processing', 'sent'].includes(job.status))) {
+    return { ok: false, status: 409, error: 'La conversión está en envío o ya fue enviada a Meta. No se puede cambiar su estado, importe o moneda.' };
+  }
+  for (const job of jobs.filter(job => ['pending', 'retrying'].includes(job.status))) {
+    if (status !== 'purchase_confirmed' || amount <= 0) {
+      job.status = 'cancelled';
+      job.lastError = 'Compra revocada o sin importe.';
+      purchase.metaStatus = 'cancelled';
+    } else {
+      job.value = amount;
+      job.currency = nextCurrency;
+    }
+    job.updatedAt = nowIso();
+  }
   purchase.status = status;
   purchase.validationStatus = status === 'purchase_confirmed' ? 'approved' : (status === 'proof_received' ? 'pending' : status);
   purchase.notes = cleanString(notes, 1000);
-  purchase.value = Number.isFinite(Number(value)) ? Math.max(0, Number(value)) : Number(purchase.value || 0);
-  purchase.value = Math.min(purchase.value, 1_000_000_000_000);
-  const requestedCurrency = cleanString(currency || purchase.currency || 'ARS', 8).toUpperCase();
-  purchase.currency = /^[A-Z]{3}$/.test(requestedCurrency) ? requestedCurrency : 'ARS';
-  purchase.validatedAt = status === 'proof_received' ? null : nowIso();
+  purchase.value = amount;
+  purchase.currency = nextCurrency;
+  purchase.validatedAt = status === 'proof_received' ? null : (status === previousStatus && purchase.validatedAt ? purchase.validatedAt : nowIso());
   purchase.validatedBy = status === 'proof_received' ? null : userId;
   purchase.updatedAt = nowIso();
 
@@ -446,10 +463,10 @@ export async function updatePurchaseStatus({
 
   let metaJob = null;
   const hasPurchaseJob = (db.data.conversionJobs || []).some((job) =>
-    job.purchaseId === purchase.id && job.eventName === 'Purchase'
+    job.purchaseId === purchase.id && job.eventName === 'Purchase' && !['cancelled', 'failed', 'skipped'].includes(job.status)
   );
   if (
-    status === 'purchase_confirmed' &&
+    purchase.status === 'purchase_confirmed' &&
     prelead?.projectId &&
     purchase.value > 0 &&
     (previousStatus !== 'purchase_confirmed' || !hasPurchaseJob)
@@ -463,7 +480,7 @@ export async function updatePurchaseStatus({
       value: purchase.value,
       currency: purchase.currency
     });
-  } else if (status === 'purchase_confirmed' && purchase.value <= 0) {
+  } else if (purchase.status === 'purchase_confirmed' && purchase.value <= 0) {
     purchase.metaStatus = 'skipped';
     purchase.metaSkipReason = 'Compra validada sin importe; no se envió Purchase a Meta.';
     await db.save();

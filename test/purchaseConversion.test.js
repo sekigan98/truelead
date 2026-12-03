@@ -64,6 +64,19 @@ test('una compra validada sin importe puede encolar Purchase al agregar el impor
     assert.equal(calls.length, 1);
     assert.equal(calls[0].eventName, 'Purchase');
     assert.equal(calls[0].value, 125000);
+
+    const job = { id: 'queued', purchaseId: 'purchase_1', agencyId: 'agency_purchase', eventName: 'Purchase', status: 'pending', value: 125000, currency: 'ARS' };
+    db.data.conversionJobs.push(job);
+    await updatePurchaseStatus({ purchaseId: 'purchase_1', agencyId: 'agency_purchase', status: 'purchase_confirmed', value: 130000, currency: 'ARS' });
+    assert.equal(job.value, 130000);
+    await updatePurchaseStatus({ purchaseId: 'purchase_1', agencyId: 'agency_purchase', status: 'rejected', value: 130000, currency: 'ARS' });
+    assert.equal(job.status, 'cancelled');
+    await conversionQueue.process(job);
+    assert.equal(job.status, 'cancelled');
+    job.status = 'sent';
+    const blocked = await updatePurchaseStatus({ purchaseId: 'purchase_1', agencyId: 'agency_purchase', status: 'purchase_confirmed', value: 140000, currency: 'ARS' });
+    assert.equal(blocked.status, 409);
+
   } finally {
     conversionQueue.enqueue = originalEnqueue;
     conversionQueue.stop();
