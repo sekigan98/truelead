@@ -338,6 +338,7 @@ function renderWhatsappSessionSelect(selectedSessionId = '') {
   const select = document.querySelector('[data-whatsapp-session-select]');
   if (!select) return;
 
+  const previousValue = typeof selectedSessionId === 'string' && selectedSessionId ? selectedSessionId : select.value;
   const selectedClientId = document.querySelector('[data-client-select]')?.value || '';
   const sessions = state.whatsappSessions.filter(session =>
     !selectedClientId || !session.clientId || session.clientId === selectedClientId
@@ -347,7 +348,7 @@ function renderWhatsappSessionSelect(selectedSessionId = '') {
     ? sessions.map(session => `<option value="${escapeHtml(session.id)}">${escapeHtml(sessionLabel(session))} · ${escapeHtml(session.status || 'disconnected')}</option>`).join('')
     : '<option value="">Primero vinculá un WhatsApp para este cliente</option>';
 
-  if (selectedSessionId) select.value = selectedSessionId;
+  if (sessions.some(session => session.id === previousValue)) select.value = previousValue;
 }
 
 function domainsDisplay(value) {
@@ -493,8 +494,13 @@ function renderConversionJobs() {
   });
 }
 
+let selectedWhatsappId = null;
+let whatsappRequestRunning = false;
+let whatsappRefreshRunning = false;
+let whatsappRefreshGeneration = 0;
 function chooseActiveWhatsapp() {
-  return state.whatsappSessions.find(s => s.qrDataUrl) ||
+  return state.whatsappSessions.find(s => s.id === selectedWhatsappId) ||
+    state.whatsappSessions.find(s => s.qrDataUrl) ||
     state.whatsappSessions.find(s => s.status === 'connected') ||
     state.whatsappSessions[0] ||
     null;
@@ -503,7 +509,7 @@ function chooseActiveWhatsapp() {
 function renderWhatsapp() {
   const s = state.whatsapp || chooseActiveWhatsapp() || {};
   const connectedCount = state.whatsappSessions.filter(item => item.status === 'connected').length;
-  const cls = s.status === 'connected' ? 'active' : (s.status === 'qr' ? 'pending' : 'pending');
+  const cls = connectedCount ? 'active' : 'pending';
 
   document.querySelectorAll('[data-wa-status], [data-wa-status-2]').forEach(el => {
     el.className = `status ${cls}`;
@@ -516,9 +522,9 @@ function renderWhatsapp() {
     ? `Conectado: ${sessionLabel(s)}`
     : s.status === 'qr'
       ? `QR listo para ${sessionLabel(s)}.`
-      : s.status === 'connecting'
+      : ['connecting', 'reconnecting'].includes(s.status)
         ? `Conectando ${sessionLabel(s)}...`
-        : 'Todavía no hay WhatsApp conectado.';
+        : s.status === 'logged_out' ? 'Vinculación cerrada. Volvé a vincular el teléfono.' : 'Todavía no hay WhatsApp conectado.';
 
   const copy1 = document.querySelector('[data-wa-copy]');
   const copy2 = document.querySelector('[data-wa-copy-2]');
@@ -555,7 +561,7 @@ function renderWhatsapp() {
           <span>${escapeHtml(s.number || 'Número vinculado')}</span>
         </div>
       `;
-    } else if (s.status === 'connecting') {
+    } else if (['connecting', 'reconnecting'].includes(s.status)) {
       box.classList.add('is-connecting');
     } else {
       box.classList.add('is-empty');
@@ -581,7 +587,8 @@ function renderWhatsappSessions() {
           <span class="tag ${TLUtils.statusClass(session.status)}">${escapeHtml(session.status || 'disconnected')}</span>
         </div>
         <p>Número: ${escapeHtml(session.number || 'Pendiente de vincular')}</p>
-        <p>Última actividad: ${TLUtils.formatDate(session.lastActivityAt || session.updatedAt)}</p>
+        <p>Último mensaje detectado: ${TLUtils.formatDate(session.lastActivityAt)}</p>
+        <p>Última comprobación de conexión: ${TLUtils.formatDate(session.lastConnectionCheckAt)}</p>
         ${session.lastError ? `<p class="muted">Error: ${escapeHtml(session.lastError)}</p>` : ''}
         <div class="actions">
           <button class="btn btn-primary btn-small" ${planCapabilities().canConnectWhatsapp ? `data-session-qr="${escapeHtml(session.id)}"` : 'disabled title="Disponible desde Starter"'}>Generar QR / Reconectar</button>
@@ -601,6 +608,7 @@ function renderWhatsappSessions() {
 }
 
 async function loadAll() {
+  const waGeneration = whatsappRefreshGeneration;
   const query = rangeQuery();
   try {
     const [dashboard, clients, projects, leads, conversionJobs, purchases, whatsapp] = await Promise.all([
@@ -618,8 +626,10 @@ async function loadAll() {
     state.leads = leads.leads || [];
     state.conversionJobs = conversionJobs.jobs || [];
     state.purchases = purchases.purchases || [];
-    state.whatsappSessions = whatsapp.sessions || [];
-    state.whatsapp = chooseActiveWhatsapp();
+    if (waGeneration === whatsappRefreshGeneration) {
+      state.whatsappSessions = whatsapp.sessions || [];
+      state.whatsapp = chooseActiveWhatsapp();
+    }
     renderMetrics();
     renderBilling();
     renderLeads();
@@ -644,25 +654,21 @@ async function refreshLiveData() {
   liveRefreshRunning = true;
   const query = rangeQuery();
   try {
-    const [dashboard, leads, conversionJobs, purchases, whatsapp] = await Promise.all([
+    const [dashboard, leads, conversionJobs, purchases] = await Promise.all([
       TrueLeadAPI.get(`/api/agency/dashboard?${query}`),
       TrueLeadAPI.get(`/api/agency/preleads?${query}`),
       TrueLeadAPI.get(`/api/agency/conversion-jobs?${query}`),
-      TrueLeadAPI.get(`/api/agency/purchases?${query}`),
-      TrueLeadAPI.get('/api/whatsapp/sessions')
+      TrueLeadAPI.get(`/api/agency/purchases?${query}`)
     ]);
     state.dashboard = dashboard;
     state.leads = leads.leads || [];
     state.conversionJobs = conversionJobs.jobs || [];
     state.purchases = purchases.purchases || [];
-    state.whatsappSessions = whatsapp.sessions || [];
-    state.whatsapp = chooseActiveWhatsapp();
     renderMetrics();
     renderBilling();
     renderLeads();
     renderConversionJobs();
     renderPurchases();
-    renderWhatsapp();
   } catch (error) {
     if (String(error.message).includes('No autenticado')) location.href = '/login';
   } finally {
@@ -915,53 +921,62 @@ document.querySelector('[data-lead-phone-form]')?.addEventListener('submit', asy
   }
 });
 
+async function refreshWhatsapp() {
+  if (whatsappRefreshRunning || whatsappRequestRunning || document.hidden) return;
+  const generation = whatsappRefreshGeneration;
+  whatsappRefreshRunning = true;
+  try {
+    const data = await TrueLeadAPI.get('/api/whatsapp/sessions');
+    if (generation !== whatsappRefreshGeneration) return;
+    state.whatsappSessions = data.sessions || [];
+    state.whatsapp = chooseActiveWhatsapp();
+    renderWhatsapp();
+  } catch (error) {
+    if (String(error.message).includes('Sesión expirada')) location.href = '/login';
+  } finally { whatsappRefreshRunning = false; }
+}
+async function performQrRequest(body, button) {
+  if (whatsappRequestRunning) return;
+  whatsappRequestRunning = true;
+  whatsappRefreshGeneration++;
+  if (button) button.disabled = true;
+  try {
+    const data = await TrueLeadAPI.post('/api/whatsapp/request-qr', body);
+    if (data.session) selectedWhatsappId = data.session.id;
+    TLUtils.showMessage(messageBox, data.message || 'Vinculación solicitada.', 'success');
+  } catch (error) { TLUtils.showMessage(messageBox, error.message, 'error'); }
+  finally {
+    whatsappRequestRunning = false;
+    if (button) button.disabled = false;
+    await refreshWhatsapp();
+  }
+}
 document.querySelector('[data-whatsapp-form]')?.addEventListener('submit', async (event) => {
   event.preventDefault();
   if (!planCapabilities().canConnectWhatsapp) return TLUtils.showMessage(messageBox, paidPlanRequiredMessage('vincular WhatsApp'), 'error');
-  const form = new FormData(event.target);
-  const body = Object.fromEntries(form.entries());
-
-  try {
-    const data = await TrueLeadAPI.post('/api/whatsapp/request-qr', body);
-    state.whatsapp = data.session;
-    await loadAll();
-    state.whatsapp = data.session;
-    renderWhatsapp();
-    TLUtils.showMessage(messageBox, data.message || 'QR solicitado.', 'success');
-  } catch (error) {
-    TLUtils.showMessage(messageBox, error.message, 'error');
-  }
+  await performQrRequest(Object.fromEntries(new FormData(event.target)), event.target.querySelector('button[type="submit"]'));
 });
-
 async function requestQrForSession(sessionId) {
-  try {
-    const session = state.whatsappSessions.find(item => item.id === sessionId);
-    const data = await TrueLeadAPI.post('/api/whatsapp/request-qr', {
-      sessionId,
-      clientId: session?.clientId || '',
-      label: session?.label || 'WhatsApp'
-    });
-    state.whatsapp = data.session;
-    await loadAll();
-    state.whatsapp = data.session;
-    renderWhatsapp();
-    TLUtils.showMessage(messageBox, data.message || 'QR solicitado.', 'success');
-  } catch (error) {
-    TLUtils.showMessage(messageBox, error.message, 'error');
-  }
+  const session = state.whatsappSessions.find(item => item.id === sessionId);
+  selectedWhatsappId = sessionId;
+  await performQrRequest({ sessionId, clientId: session?.clientId || '', label: session?.label || 'WhatsApp' });
 }
 
+
 async function disconnectSession(sessionId) {
+  if (whatsappRequestRunning) return;
   const ok = confirm('¿Desvincular este WhatsApp? Se cerrará la sesión, se borrará el QR guardado y los proyectos que lo usaban quedarán sin WhatsApp asignado.');
   if (!ok) return;
-
+  whatsappRequestRunning = true;
+  whatsappRefreshGeneration++;
   try {
     await TrueLeadAPI.post('/api/whatsapp/disconnect', { sessionId });
+    if (selectedWhatsappId === sessionId) selectedWhatsappId = null;
     await loadAll();
     TLUtils.showMessage(messageBox, 'WhatsApp desvinculado y eliminado del panel.', 'success');
   } catch (error) {
     TLUtils.showMessage(messageBox, error.message, 'error');
-  }
+  } finally { whatsappRequestRunning = false; await refreshWhatsapp(); }
 }
 
 
@@ -1066,8 +1081,9 @@ updateRangeVisibility();
 loadAll();
 
 setInterval(refreshLiveData, 10_000);
+setInterval(refreshWhatsapp, 3000);
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) refreshLiveData();
+  if (!document.hidden) { refreshLiveData(); refreshWhatsapp(); }
 });
 
 

@@ -20,7 +20,8 @@ export function signToken(user) {
     {
       sub: user.id,
       agencyId: user.agencyId,
-      role: user.role
+      role: user.role,
+      tokenVersion: user.tokenVersion || 0
     },
     jwtSecret(),
     { expiresIn: '30d', issuer: 'truelead', audience: 'truelead-web' }
@@ -47,6 +48,8 @@ export function requireAuth(req, res, next) {
     if (!user || user.status === 'suspended') {
       return res.status(403).json({ error: 'La cuenta no está disponible.' });
     }
+    if ((req.auth.tokenVersion || 0) !== (user.tokenVersion || 0)) return res.status(401).json({ error: 'Sesión expirada. Volvé a iniciar sesión.' });
+    res.set('Cache-Control', 'no-store');
     req.currentUser = user;
     req.auth.agencyId = user.agencyId;
     req.auth.role = user.role;
@@ -60,6 +63,10 @@ export function requireAuth(req, res, next) {
       }
     }
 
+    if (!user.lastSeenAt || Date.now() - Date.parse(user.lastSeenAt) >= 60000) {
+      user.lastSeenAt = nowIso();
+      db.save().catch(err => console.error('[auth] activity', err.message));
+    }
     return next();
   } catch {
     return res.status(401).json({ error: 'Sesión inválida o expirada.' });

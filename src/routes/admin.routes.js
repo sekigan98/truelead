@@ -1,4 +1,5 @@
 import express from 'express';
+import bcrypt from 'bcryptjs';
 import { nanoid } from 'nanoid';
 import { db } from '../lib/db.js';
 import { cleanString, nowIso, addDays } from '../lib/utils.js';
@@ -23,7 +24,7 @@ function requestedPlan(value) {
 }
 
 function publicUser(user) {
-  const { passwordHash, ...safe } = user;
+  const { passwordHash, tokenVersion, ...safe } = user;
   return safe;
 }
 
@@ -74,6 +75,41 @@ adminRouter.get('/agencies', (req, res) => {
     };
   });
   res.json({ agencies });
+});
+
+// Administrators create ordinary agency users only; never grant admin privileges here.
+adminRouter.post('/users', async (req, res) => {
+  const name = cleanString(req.body.name, 120);
+  const email = cleanString(req.body.email, 180).toLowerCase();
+  const password = req.body.password;
+  const agencyId = cleanString(req.body.agencyId, 80);
+  const agencyName = cleanString(req.body.agencyName, 160);
+  if (!name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || typeof password !== 'string' || password.length < 10 || Buffer.byteLength(password) > 72 || (!agencyId && !agencyName)) {
+    return res.status(400).json({ error: 'Completá nombre, email, agencia y contraseña (mínimo 10 caracteres, máximo 72 bytes).' });
+  }
+  if (db.data.users.some(u => u.email.toLowerCase() === email)) return res.status(409).json({ error: 'Ese email ya está registrado.' });
+  const passwordHash = await bcrypt.hash(password, 12);
+  if (db.data.users.some(u => u.email.toLowerCase() === email)) return res.status(409).json({ error: 'Ese email ya está registrado.' });
+  let agency = db.data.agencies.find(a => a.id === agencyId);
+  if (agencyId && (!agency || db.data.users.some(u => u.agencyId === agencyId && u.role === 'admin'))) return res.status(400).json({ error: 'Agencia inválida.' });
+  if (!agency) {
+    agency = { id: nanoid(12), name: agencyName, status: 'active', plan: 'free', planStatus: 'free', createdAt: nowIso(), activatedAt: nowIso(), expiresAt: null };
+    db.data.agencies.push(agency);
+  }
+  const user = { id: nanoid(12), agencyId: agency.id, name, email, passwordHash, role: 'agency', status: agency.status, emailVerifiedAt: nowIso(), createdAt: nowIso(), lastLoginAt: null };
+  db.data.users.push(user);
+  await db.save();
+  res.status(201).json({ user: publicUser(user) });
+});
+
+adminRouter.patch('/users/:id/password', async (req, res) => {
+  const user = db.data.users.find(u => u.id === req.params.id);
+  if (!user || user.role === 'admin') return res.status(404).json({ error: 'Usuario de agencia no encontrado.' });
+  const password = req.body.password;
+  if (typeof password !== 'string' || password.length < 10 || Buffer.byteLength(password) > 72) return res.status(400).json({ error: 'Contraseña: mínimo 10 caracteres, máximo 72 bytes.' });
+  const passwordHash = await bcrypt.hash(password, 12);
+  await db.update('users', user.id, { passwordHash, tokenVersion: (user.tokenVersion || 0) + 1 });
+  res.json({ ok: true });
 });
 
 adminRouter.patch('/agencies/:id/status', async (req, res) => {

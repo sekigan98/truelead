@@ -5,7 +5,7 @@ const messageBox = document.querySelector('[data-message]');
 if (!user) location.href = '/admin-login';
 if (user?.role !== 'admin') location.href = '/panel';
 
-document.querySelector('[data-admin-name]').textContent = user.name || 'Admin';
+document.querySelector('[data-admin-name]').textContent = user?.name || 'Admin';
 document.querySelector('[data-logout]')?.addEventListener('click', async () => {
   await TrueLeadAPI.logout();
   location.href = '/admin-login';
@@ -79,7 +79,7 @@ function renderAgencies() {
       </td>
       <td><span class="tag ${TLUtils.statusClass(a.status)}">${escapeHtml(a.status)}</span></td>
       <td>${escapeHtml(a.plan || '-')}</td>
-      <td>${(a.users || []).length}</td>
+      <td>${(a.users || []).map(u => `<div><strong>${escapeHtml(u.name)}</strong><br><small>Actividad: ${escapeHtml(TLUtils.formatDate(u.lastSeenAt || u.lastLoginAt))}</small><br>${u.role !== 'admin' ? `<button class="btn btn-secondary btn-small" data-password-user-id="${escapeHtml(u.id)}">Contraseña</button>` : ''}</div>`).join('')}</td>
       <td>${a.projectsCount || 0}</td>
       <td>
         <strong>${a.leadsCount || 0}</strong><br>
@@ -98,6 +98,7 @@ function renderAgencies() {
     </tr>
   `).join('') : '<tr><td colspan="8">No hay agencias.</td></tr>';
 
+  body.querySelectorAll('[data-password-user-id]').forEach(btn => btn.addEventListener('click', () => openPasswordForm(btn.dataset.passwordUserId)));
   body.querySelectorAll('[data-activate]').forEach(btn => btn.addEventListener('click', () => updateAgencyStatus(btn.dataset.activate, 'active')));
   body.querySelectorAll('[data-suspend]').forEach(btn => btn.addEventListener('click', () => updateAgencyStatus(btn.dataset.suspend, 'suspended')));
   body.querySelectorAll('[data-payment]').forEach(btn => btn.addEventListener('click', () => createPayment(btn.dataset.payment)));
@@ -198,8 +199,8 @@ async function saveAgencyPlan(event) {
   const form = event.currentTarget;
   const agencyId = form.elements.agencyId.value;
   const plan = form.elements.plan.value;
-  const expiresAt = new Date(`${form.elements.expiresAt.value}T23:59:59`).toISOString();
   try {
+    const expiresAt = new Date(`${form.elements.expiresAt.value}T23:59:59`).toISOString();
     await TrueLeadAPI.patch(`/api/admin/agencies/${agencyId}/plan`, {
       plan,
       expiresAt,
@@ -280,4 +281,47 @@ document.querySelectorAll('[data-reload-admin]').forEach(btn => btn.addEventList
 document.querySelector('[data-admin-plan-form]')?.addEventListener('submit', saveAgencyPlan);
 document.querySelector('[data-admin-payment-form]')?.addEventListener('submit', savePayment);
 
+const userForm = document.querySelector('[data-admin-user-form]');
+const passwordForm = document.querySelector('[data-admin-password-form]');
+document.querySelector('[data-create-user]')?.addEventListener('click', () => {
+  userForm.reset();
+  userForm.querySelector('[data-user-error]').classList.add('hidden');
+  userForm.elements.agencyId.innerHTML = '<option value="">Nueva agencia</option>' + adminState.agencies.filter(a => !a.users.some(u => u.role === 'admin')).map(a => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.name)}</option>`).join('');
+  userForm.elements.agencyName.required = true;
+  userForm.elements.agencyName.disabled = false;
+  openAdminModal('user');
+});
+userForm?.elements.agencyId.addEventListener('change', () => {
+  userForm.elements.agencyName.disabled = Boolean(userForm.elements.agencyId.value);
+  userForm.elements.agencyName.required = !userForm.elements.agencyId.value;
+});
+function openPasswordForm(id) {
+  const target = adminState.agencies.flatMap(a => a.users || []).find(u => u.id === id);
+  if (!target) return;
+  passwordForm.reset();
+  passwordForm.querySelector('[data-password-error]').classList.add('hidden');
+  passwordForm.elements.userId.value = id;
+  passwordForm.querySelector('[data-password-user]').textContent = target.email;
+  openAdminModal('password');
+}
+async function submitUserForm(event, kind) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const button = form.querySelector('button[type="submit"]');
+  const errorBox = form.querySelector(kind === 'user' ? '[data-user-error]' : '[data-password-error]');
+  const data = Object.fromEntries(new FormData(form));
+  if (kind === 'password' && data.password !== data.confirmation) return TLUtils.showMessage(errorBox, 'Las contraseñas no coinciden.', 'error');
+  button.disabled = true;
+  try {
+    if (kind === 'user') await TrueLeadAPI.post('/api/admin/users', data);
+    else await TrueLeadAPI.patch(`/api/admin/users/${encodeURIComponent(data.userId)}/password`, { password: data.password });
+    form.reset();
+    closeAdminModals();
+    TLUtils.showMessage(messageBox, kind === 'user' ? 'Usuario creado.' : 'Contraseña actualizada.', 'success');
+    await loadAdmin();
+  } catch (error) { TLUtils.showMessage(errorBox, error.message, 'error'); }
+  finally { button.disabled = false; }
+}
+userForm?.addEventListener('submit', event => submitUserForm(event, 'user'));
+passwordForm?.addEventListener('submit', event => submitUserForm(event, 'password'));
 loadAdmin();

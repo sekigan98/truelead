@@ -135,6 +135,7 @@ const TrueLeadAPI = {
     const response = await fetch(this.buildUrl(path), {
       ...options,
       credentials: 'include',
+      cache: 'no-store',
       headers,
       body: options.body && typeof options.body !== 'string'
         ? JSON.stringify(options.body)
@@ -164,6 +165,7 @@ const TrueLeadAPI = {
     const response = await fetch(this.buildUrl(path), {
       ...options,
       credentials: 'include',
+      cache: 'no-store',
       headers,
       body: options.body && typeof options.body !== 'string'
         ? JSON.stringify(options.body)
@@ -206,9 +208,9 @@ function formatDate(value) {
 }
 
 function statusClass(status) {
-  if (['active', 'approved', 'sent', 'confirmed', 'sent_to_meta', 'purchase_confirmed'].includes(status)) return 'green';
-  if (['pending', 'pending_email', 'pending_validation', 'trial_pending_email', 'trial', 'free', 'free_pending_email', 'skipped', 'intent', 'proof_received', 'queued', 'retrying', 'processing', 'connecting'].includes(status)) return 'yellow';
-  if (['suspended', 'expired', 'rejected', 'error', 'failed', 'duplicate', 'disconnected'].includes(status)) return 'red';
+  if (['connected', 'active', 'approved', 'sent', 'confirmed', 'sent_to_meta', 'purchase_confirmed'].includes(status)) return 'green';
+  if (['qr', 'reconnecting', 'pending', 'pending_email', 'pending_validation', 'trial_pending_email', 'trial', 'free', 'free_pending_email', 'skipped', 'intent', 'proof_received', 'queued', 'retrying', 'processing', 'connecting'].includes(status)) return 'yellow';
+  if (['logged_out', 'suspended', 'expired', 'rejected', 'error', 'failed', 'duplicate', 'disconnected'].includes(status)) return 'red';
   return 'gray';
 }
 

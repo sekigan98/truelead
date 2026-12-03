@@ -68,6 +68,7 @@
         <div class="panel">
           <div class="panel-head">
             <h2>Agencias</h2>
+            <button class="btn btn-primary btn-small" data-create-user>Crear usuario / agencia</button>
             <button class="btn btn-secondary btn-small" data-reload-admin>Actualizar</button>
           </div>
           <div class="table-wrap">
@@ -132,6 +133,35 @@
     </main>
   </div>
 
+  <div class="modal-backdrop" data-admin-modal="user">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-label="Crear usuario">
+      <div class="modal-heading"><h2>Crear usuario</h2><button type="button" class="modal-close" data-close-admin-modal aria-label="Cerrar">×</button></div>
+      <form class="form admin-modal-form" data-admin-user-form>
+        <label>Agencia existente<select name="agencyId"></select></label>
+        <label>Nombre de nueva agencia<input name="agencyName" maxlength="160"></label>
+        <label>Nombre del usuario<input name="name" required maxlength="120"></label>
+        <label>Email<input name="email" type="email" required maxlength="180"></label>
+        <label>Contraseña<input name="password" type="password" autocomplete="new-password" minlength="10" maxlength="72" required></label>
+        <p class="muted">Las nuevas agencias empiezan en Free. El administrador valida manualmente el email.</p>
+        <div data-user-error class="notice error hidden"></div>
+        <button class="btn btn-primary" type="submit">Crear usuario</button>
+      </form>
+    </div>
+  </div>
+  <div class="modal-backdrop" data-admin-modal="password">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-label="Cambiar contraseña">
+      <div class="modal-heading"><h2>Cambiar contraseña</h2><button type="button" class="modal-close" data-close-admin-modal aria-label="Cerrar">×</button></div>
+      <form class="form admin-modal-form" data-admin-password-form>
+        <input type="hidden" name="userId">
+        <p data-password-user></p>
+        <label>Nueva contraseña<input name="password" type="password" autocomplete="new-password" minlength="10" maxlength="72" required></label>
+        <label>Repetir contraseña<input name="confirmation" type="password" autocomplete="new-password" minlength="10" maxlength="72" required></label>
+        <p class="muted">Se cerrarán las sesiones anteriores del usuario.</p>
+        <div data-password-error class="notice error hidden"></div>
+        <button class="btn btn-primary" type="submit">Guardar contraseña</button>
+      </form>
+    </div>
+  </div>
   <div class="modal-backdrop" data-admin-modal="plan">
     <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="admin-plan-modal-title">
       <div class="modal-heading admin-modal-heading">

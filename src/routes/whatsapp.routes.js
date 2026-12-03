@@ -101,7 +101,7 @@ whatsappRouter.post('/request-qr', async (req, res) => {
       session: enrichSession(req, session),
       message: session?.status === 'connected'
         ? 'WhatsApp ya está conectado.'
-        : 'QR real generado. Escanealo desde WhatsApp > Dispositivos vinculados.'
+        : session?.qrDataUrl ? 'QR generado. Escanealo desde WhatsApp > Dispositivos vinculados.' : 'Vinculación solicitada. El panel actualizará el estado automáticamente.'
     });
   } catch (err) {
     res.status(500).json({

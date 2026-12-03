@@ -15,7 +15,7 @@ function isValidEmail(value) {
 
 function publicUser(user) {
   if (!user) return null;
-  const { passwordHash, ...safe } = user;
+  const { passwordHash, tokenVersion, ...safe } = user;
   const agency = db.data.agencies.find((a) => a.id === user.agencyId);
   const publicAgency = agency ? {
     id: agency.id,
@@ -131,7 +131,7 @@ authRouter.post('/resend-verification', async (req, res) => {
   const email = cleanString(req.body.email, 180).toLowerCase();
   const user = db.data.users.find((u) => u.email === email);
   const generic = { ok: true, message: 'Si la cuenta existe y está pendiente, enviaremos un nuevo email de activación.' };
-  if (!user || user.emailVerifiedAt) return res.json(generic);
+  if (!user || user.emailVerifiedAt || user.status !== 'pending_email') return res.json(generic);
 
   const agency = db.data.agencies.find((a) => a.id === user.agencyId);
   const token = createVerificationToken({ userId: user.id, agencyId: user.agencyId });
@@ -158,6 +158,7 @@ async function verifyEmail(req, res) {
   const agency = db.data.agencies.find((a) => a.id === token.agencyId);
   if (!user || !agency) return res.status(404).json({ error: 'Cuenta no encontrada.' });
 
+  if (user.status !== 'pending_email' || agency.status !== 'pending_email') return res.status(400).json({ error: 'La cuenta no está pendiente de verificación.' });
   token.usedAt = nowIso();
   user.status = 'active';
   user.emailVerifiedAt = user.emailVerifiedAt || nowIso();
@@ -196,7 +197,8 @@ authRouter.post('/login', async (req, res) => {
   }
 
   const user = db.data.users.find((u) => u.email === email);
-  if (!user || !(await bcrypt.compare(password, user.passwordHash))) {
+  const observedHash = user?.passwordHash;
+  if (!user || !(await bcrypt.compare(password, observedHash)) || db.data.users.find(u => u.id === user.id)?.passwordHash !== observedHash) {
     return res.status(401).json({ error: 'Email o contraseña incorrectos.' });
   }
 
@@ -209,6 +211,7 @@ authRouter.post('/login', async (req, res) => {
   }
 
   user.lastLoginAt = nowIso();
+  user.lastSeenAt = user.lastLoginAt;
   await db.save();
 
   const token = signToken(user);
