@@ -6,12 +6,12 @@ import { nanoid } from 'nanoid';
 import makeWASocket, {
   DisconnectReason,
   Browsers,
-  fetchLatestWaWebVersion,
   downloadMediaMessage,
   fetchLatestBaileysVersion,
   useMultiFileAuthState
 } from '@whiskeysockets/baileys';
 import { db } from '../lib/db.js';
+import { resolveProtocolVersion, reconnectDelay } from './whatsappProtocol.service.js';
 import { cleanString, jidToLid, jidToPhone, normalizeLeadPhone, normalizeWhatsAppNumber, isLikelyWhatsAppLidNumber, nowIso } from '../lib/utils.js';
 import { analyzeProof, proofAnalysisEnabled } from './proofAnalysis.service.js';
 import { sendTrueLeadEmail } from './email.service.js';
@@ -237,11 +237,12 @@ async function secureSessionDirectory(directory) {
 export class WhatsAppBaileysManager {
   constructor() {
     this.instances = new Map();
-    this.qrWaiters = new Map();
     this.qrCodes = new Map();
     this.intentionalDisconnects = new Set();
     this.starting = new Map();
     this.retries = new Map();
+    this.retryAttempts = new Map();
+    this.checking = false;
     this.closing = false;
     this.activityTimer = null;
     this.alertsInFlight = new Set();
@@ -315,7 +316,7 @@ export class WhatsAppBaileysManager {
 
     if (process.env.WHATSAPP_AUTO_RESTORE === 'true') {
       const sessions = db.data.whatsappSessions.filter((session) =>
-        ['connected', 'connecting', 'qr', 'disconnected', 'reconnecting'].includes(session.status) &&
+        ['connected', 'connecting', 'qr', 'disconnected', 'reconnecting'].includes(session.status) && !session.reconnectBlocked &&
         hasWhatsappEntitlement(db.data.agencies.find((agency) => agency.id === session.agencyId))
       );
 
@@ -423,32 +424,57 @@ export class WhatsAppBaileysManager {
   }
 
   async checkConnections() {
-    if (this.closing) return;
-    let changed = false;
-    for (const session of db.data.whatsappSessions || []) {
-      const key = runtimeKey(session.agencyId, session.id);
-      const instance = this.instances.get(key);
-      if (session.status === 'connected' && instance?.sock?.ws?.isOpen) {
-        session.lastConnectionCheckAt = nowIso();
-        changed = true;
-      } else if (session.status === 'connected' && !this.starting.has(key) && !this.intentionalDisconnects.has(key)) {
-        this.instances.delete(key);
-        try { instance?.sock?.end?.(); } catch {}
-        session.status = process.env.WHATSAPP_DISABLE_RECONNECT === 'true' ? 'disconnected' : 'reconnecting';
-        session.lastError = 'Conexión local perdida; reconexión programada.';
-        session.updatedAt = nowIso();
-        this.scheduleReconnect(session.agencyId, session.id, key);
-        changed = true;
-      } else if (session.status === 'reconnecting' && !instance && !this.starting.has(key)) {
-        this.scheduleReconnect(session.agencyId, session.id, key);
+    if (this.closing || this.checking) return;
+    this.checking = true;
+    try {
+      let changed = false;
+      for (const session of db.data.whatsappSessions || []) {
+        const key = runtimeKey(session.agencyId, session.id);
+        const instance = this.instances.get(key);
+        if (this.intentionalDisconnects.has(key)) continue;
+        if (!hasWhatsappEntitlement(db.data.agencies.find(a => a.id === session.agencyId))) {
+          clearTimeout(this.retries.get(key));
+          this.retries.delete(key);
+          if (instance) { this.instances.delete(key); try { instance.sock.end?.(); } catch {} }
+          this.qrCodes.delete(key);
+          if (['connected', 'connecting', 'qr', 'reconnecting'].includes(session.status)) {
+            session.status = 'disconnected';
+            session.lastError = 'Plan inactivo o vencido. Reconectá al reactivarlo.';
+            session.updatedAt = nowIso(); changed = true;
+          }
+          continue;
+        }
+        if (session.status === 'connected' && instance?.sock?.ws?.isOpen) {
+          session.lastConnectionCheckAt = nowIso();
+          changed = true;
+        } else if (session.status === 'connected' && !this.starting.has(key) && !this.intentionalDisconnects.has(key)) {
+          this.instances.delete(key);
+          try { instance?.sock?.end?.(); } catch {}
+          session.status = process.env.WHATSAPP_DISABLE_RECONNECT === 'true' ? 'disconnected' : 'reconnecting';
+          session.lastError = process.env.WHATSAPP_DISABLE_RECONNECT === 'true' ? 'Conexión local perdida.' : 'Conexión local perdida; reconexión programada.';
+          session.updatedAt = nowIso();
+          this.scheduleReconnect(session.agencyId, session.id, key);
+          changed = true;
+        } else if (['connecting', 'qr'].includes(session.status) && !this.starting.has(key) && (!instance || (session.status === 'connecting' && Date.now() - instance.startedAt > 60000) || (session.status === 'qr' && !instance.sock?.ws?.isOpen))) {
+          this.instances.delete(key);
+          try { instance?.sock?.end?.(); } catch {}
+          this.qrCodes.delete(key);
+          session.status = process.env.WHATSAPP_DISABLE_RECONNECT === 'true' ? 'disconnected' : 'reconnecting';
+          session.lastError = 'La vinculación se interrumpió antes de completar la conexión.';
+          session.updatedAt = nowIso();
+          this.scheduleReconnect(session.agencyId, session.id, key);
+          changed = true;
+        } else if (session.status === 'reconnecting' && !instance && !this.starting.has(key)) {
+          this.scheduleReconnect(session.agencyId, session.id, key);
+        }
       }
-    }
-    if (changed) await db.save();
-    for (const session of db.data.whatsappSessions || []) {
-      if (['reconnecting', 'disconnected', 'logged_out', 'qr'].includes(session.status) && session.lastConnectionCheckAt) {
-        this.notifyConnectionLoss(session).catch(err => console.error('[wa] alert', err.message));
+      if (changed) await db.save();
+      for (const session of db.data.whatsappSessions || []) {
+        if (['reconnecting', 'disconnected', 'logged_out', 'qr'].includes(session.status) && session.lastConnectionCheckAt) {
+          this.notifyConnectionLoss(session).catch(err => console.error('[wa] alert', err.message));
+        }
       }
-    }
+    } finally { this.checking = false; }
   }
 
   async notifyConnectionLoss(session) {
@@ -469,7 +495,7 @@ export class WhatsAppBaileysManager {
     } finally { this.alertsInFlight.delete(key); }
   }
 
-  async start({ agencyId, sessionId = '', clientId = '', label = '' }) {
+  async start({ agencyId, sessionId = '', clientId = '', label = '', manual = false }) {
     const agency = db.data.agencies.find((item) => item.id === agencyId);
     if (!hasWhatsappEntitlement(agency)) {
       throw new Error('La agencia no tiene un plan activo para conectar WhatsApp.');
@@ -480,32 +506,52 @@ export class WhatsAppBaileysManager {
 
     if (this.closing || this.intentionalDisconnects.has(key)) throw new Error('La sesión se está cerrando.');
     if (this.starting.has(key)) return this.starting.get(key);
-    if (this.instances.has(key)) return this.getSession(agencyId, sid);
+    const existing = this.instances.get(key);
+    if (existing) {
+      if ((sessionRecord.status === 'connected' || sessionRecord.status === 'qr') && existing.sock?.ws?.isOpen) return this.getSession(agencyId, sid);
+      if (sessionRecord.status === 'connecting' && Date.now() - existing.startedAt < 60000) return this.getSession(agencyId, sid);
+      this.instances.delete(key);
+      try { existing.sock.end?.(); } catch {}
+      // Do not start a new socket while the previous one is saving credentials.
+      // Install a startup lock before yielding.
+    }
+    if (manual) { this.retryAttempts.delete(key); sessionRecord.reconnectBlocked = false; }
+    if (sessionRecord.reconnectBlocked) return this.getSession(agencyId, sid);
     const retry = this.retries.get(key);
     if (retry) clearTimeout(retry);
     this.retries.delete(key);
-    const task = this.openSocket({ agencyId, sid, key, sessionRecord });
+    const task = (async () => {
+      await existing?.credentialsWrite?.catch(() => {});
+      if (this.closing || this.intentionalDisconnects.has(key)) throw new Error('Vinculación cancelada.');
+      return this.openSocket({ agencyId, sid, key, sessionRecord });
+    })();
     this.starting.set(key, task);
     try { return await task; }
     catch (error) {
       const instance = this.instances.get(key);
       this.instances.delete(key);
       try { instance?.sock?.end?.(); } catch {}
-      await this.updateSession(agencyId, sid, { status: process.env.WHATSAPP_DISABLE_RECONNECT === 'true' ? 'disconnected' : 'reconnecting', qrDataUrl: null, lastError: cleanString(error.message, 400) });
-      this.scheduleReconnect(agencyId, sid, key, 15000);
+      if (!this.closing && !this.intentionalDisconnects.has(key)) {
+        const retry = !error.permanent && process.env.WHATSAPP_DISABLE_RECONNECT !== 'true' && hasWhatsappEntitlement(db.data.agencies.find(a => a.id === agencyId));
+        await this.updateSession(agencyId, sid, { status: retry ? 'reconnecting' : 'disconnected', reconnectBlocked: Boolean(error.permanent), qrDataUrl: null, lastError: cleanString(error.message, 400) });
+        if (retry) this.scheduleReconnect(agencyId, sid, key, 15000);
+      }
       throw error;
     } finally { this.starting.delete(key); }
   }
 
   scheduleReconnect(agencyId, sid, key, delay = 5000) {
     if (!hasWhatsappEntitlement(db.data.agencies.find(a => a.id === agencyId))) return;
-    if (this.closing || this.intentionalDisconnects.has(key) || this.retries.has(key) || process.env.WHATSAPP_DISABLE_RECONNECT === 'true') return;
+    if (this.closing || this.intentionalDisconnects.has(key) || this.retries.has(key) || this.getSession(agencyId, sid)?.reconnectBlocked || process.env.WHATSAPP_DISABLE_RECONNECT === 'true') return;
+    const attempt = (this.retryAttempts.get(key) || 0) + 1;
+    this.retryAttempts.set(key, attempt);
     const timer = setTimeout(() => {
       this.retries.delete(key);
       if (this.closing || this.intentionalDisconnects.has(key) || !this.getSession(agencyId, sid)) return;
       if (!hasWhatsappEntitlement(db.data.agencies.find(a => a.id === agencyId))) return;
+      if (this.starting.has(key)) { this.scheduleReconnect(agencyId, sid, key, delay); return; }
       this.start({ agencyId, sessionId: sid }).catch(err => console.error('[wa] reconnect error', err.message));
-    }, delay);
+    }, reconnectDelay(attempt, delay));
     timer.unref?.();
     this.retries.set(key, timer);
   }
@@ -534,16 +580,12 @@ export class WhatsAppBaileysManager {
     });
 
     const { state, saveCreds } = await useMultiFileAuthState(sessionDir);
-    const live = await fetchLatestWaWebVersion({ timeout: 8000 }).catch(() => null);
-    const versionInfo = live?.isLatest && Array.isArray(live.version) ? live : await fetchLatestBaileysVersion({ timeout: 8000 }).catch(() => null);
-    const override = process.env.WHATSAPP_WEB_VERSION?.trim();
-    if (override && !/^2\.3000\.\d+$/.test(override)) throw new Error('WHATSAPP_WEB_VERSION inválida.');
-    const version = override ? override.split('.').map(Number) : versionInfo?.isLatest && Array.isArray(versionInfo.version) ? versionInfo.version : undefined;
-    console.info('[wa] protocol', sid, version?.join('.') || 'bundled fallback', override ? 'configured' : live?.isLatest ? 'WhatsApp Web' : version ? 'Baileys manifest' : 'fallback');
-    if (this.closing || this.intentionalDisconnects.has(key)) throw new Error('Vinculación cancelada.');
+    const { version, source, webError } = await resolveProtocolVersion({ override: process.env.WHATSAPP_WEB_VERSION || '', fetchManifest: fetchLatestBaileysVersion });
+    console.info('[wa] protocol', sid, version.join('.'), source, webError || '');
+    if (this.closing || this.intentionalDisconnects.has(key) || !hasWhatsappEntitlement(db.data.agencies.find(a => a.id === agencyId))) throw new Error('Vinculación cancelada.');
 
     const sock = makeWASocket({
-      ...(version ? { version } : {}),
+      version,
       connectTimeoutMs: 30000,
       keepAliveIntervalMs: 20000,
       auth: state,
@@ -554,11 +596,13 @@ export class WhatsAppBaileysManager {
       printQRInTerminal: false
     });
 
-    this.instances.set(key, { sock, saveCreds, agencyId });
+    const instance = { sock, saveCreds, agencyId, startedAt: Date.now(), credentialsWrite: Promise.resolve() };
+    this.instances.set(key, instance);
 
     sock.ev.on('creds.update', () => {
       if (this.instances.get(key)?.sock !== sock) return;
-      saveCreds().then(() => secureSessionDirectory(sessionDir)).catch(err => console.error('[wa] credentials', err.message));
+      instance.credentialsWrite = instance.credentialsWrite.catch(() => {}).then(() => saveCreds()).then(() => secureSessionDirectory(sessionDir));
+      instance.credentialsWrite.catch(err => console.error('[wa] credentials', err.message));
     });
 
     const rememberContacts = async (contacts = []) => {
@@ -585,72 +629,63 @@ export class WhatsAppBaileysManager {
     let connectionQueue = Promise.resolve();
     sock.ev.on('connection.update', (update) => {
       connectionQueue = connectionQueue.then(async () => {
-      if (this.instances.get(key)?.sock !== sock || this.intentionalDisconnects.has(key)) return;
-      const { connection, lastDisconnect, qr } = update;
-
-      if (qr) {
-        const qrDataUrl = await QRCode.toDataURL(qr, {
-          margin: 1,
-          width: 320,
-          color: {
-            dark: '#030711',
-            light: '#ffffff'
-          }
-        });
-
         if (this.instances.get(key)?.sock !== sock || this.intentionalDisconnects.has(key)) return;
-        const session = await this.updateSession(agencyId, sid, {
-          status: 'qr',
-          qr: null,
-          qrDataUrl,
-          lastError: ''
-        });
+        const { connection, lastDisconnect, qr } = update;
 
-        const waiter = this.qrWaiters.get(key);
-        if (waiter) {
-          waiter(session);
-          this.qrWaiters.delete(key);
+        if (qr) {
+          const qrDataUrl = await QRCode.toDataURL(qr, {
+            margin: 1,
+            width: 320,
+            color: {
+              dark: '#030711',
+              light: '#ffffff'
+            }
+          });
+
+          if (this.instances.get(key)?.sock !== sock || this.intentionalDisconnects.has(key)) return;
+          await this.updateSession(agencyId, sid, {
+            status: 'qr',
+            qr: null,
+            qrDataUrl,
+            lastError: ''
+          });
         }
-      }
 
-      if (connection === 'open') {
-        const number = jidToPhone(sock.user?.id || '');
-        await this.updateSession(agencyId, sid, {
-          status: 'connected',
-          qr: null,
-          qrDataUrl: null,
-          number,
-          device: cleanString(sock.user?.name || 'WhatsApp vinculado', 120),
-          lastConnectionCheckAt: nowIso(),
-          lastDisconnectAlertAt: null,
-          lastError: ''
-        });
-
-        const waiter = this.qrWaiters.get(key);
-        if (waiter) {
-          waiter(this.getSession(agencyId, sid));
-          this.qrWaiters.delete(key);
+        if (connection === 'open') {
+          this.retryAttempts.delete(key);
+          const number = jidToPhone(sock.user?.id || '');
+          await this.updateSession(agencyId, sid, {
+            status: 'connected',
+            qr: null,
+            qrDataUrl: null,
+            number,
+            device: cleanString(sock.user?.name || 'WhatsApp vinculado', 120),
+            lastConnectionCheckAt: nowIso(),
+            lastDisconnectAlertAt: null,
+            reconnectBlocked: false,
+            lastError: ''
+          });
         }
-      }
 
-      if (connection === 'close') {
-        const statusCode = lastDisconnect?.error?.output?.statusCode;
+        if (connection === 'close') {
+          const statusCode = Number(lastDisconnect?.error?.output?.statusCode || lastDisconnect?.error?.data?.reason) || null;
 
-        const terminal = [DisconnectReason.loggedOut, DisconnectReason.badSession, DisconnectReason.connectionReplaced, DisconnectReason.forbidden, DisconnectReason.multideviceMismatch].filter(v => v != null).includes(statusCode);
-        const shouldReconnect = !terminal && Number(statusCode) !== 405 && process.env.WHATSAPP_DISABLE_RECONNECT !== 'true';
-        console.warn('[wa] connection closed', sid, 'code', statusCode ?? 'unknown', 'protocol', version?.join('.') || 'bundled fallback');
-        this.instances.delete(key);
-        await this.updateSession(agencyId, sid, {
-          status: shouldReconnect ? 'reconnecting' : (terminal ? 'logged_out' : 'disconnected'),
-          requiresNewCredentials: [DisconnectReason.loggedOut, DisconnectReason.badSession].filter(v => v != null).includes(statusCode),
-          qr: null,
-          qrDataUrl: null,
-          lastError: cleanString(`${statusCode ?? 'Sin código'}: ${lastDisconnect?.error?.message || 'Conexión cerrada.'}${Number(statusCode) === 405 ? ' — WhatsApp rechazó la conexión; revisá la versión del protocolo y volvé a intentar.' : ''}`, 400)
-        });
-        const waiter = this.qrWaiters.get(key);
-        if (waiter) { waiter(this.getSession(agencyId, sid)); this.qrWaiters.delete(key); }
-        if (shouldReconnect) this.scheduleReconnect(agencyId, sid, key, statusCode === DisconnectReason.restartRequired ? 1000 : 5000);
-      }
+          const terminal = [DisconnectReason.loggedOut, DisconnectReason.badSession, DisconnectReason.connectionReplaced, DisconnectReason.forbidden, DisconnectReason.multideviceMismatch].filter(v => v != null).includes(statusCode);
+          const shouldReconnect = !terminal && Number(statusCode) !== 405 && process.env.WHATSAPP_DISABLE_RECONNECT !== 'true';
+          console.warn('[wa] connection closed', sid, 'code', statusCode ?? 'unknown', 'protocol', version.join('.'));
+          await instance.credentialsWrite.catch(() => {});
+          if (this.instances.get(key)?.sock !== sock || this.intentionalDisconnects.has(key)) return;
+          this.instances.delete(key);
+          await this.updateSession(agencyId, sid, {
+            status: shouldReconnect ? 'reconnecting' : (terminal ? 'logged_out' : 'disconnected'),
+            reconnectBlocked: terminal || statusCode === 405,
+            requiresNewCredentials: [DisconnectReason.loggedOut, DisconnectReason.badSession].filter(v => v != null).includes(statusCode),
+            qr: null,
+            qrDataUrl: null,
+            lastError: cleanString(`${statusCode ?? 'Sin código'}: ${lastDisconnect?.error?.message || 'Conexión cerrada.'}${Number(statusCode) === 405 ? ' — WhatsApp rechazó la conexión; revisá la versión del protocolo y volvé a intentar.' : ''}`, 400)
+          });
+          if (shouldReconnect) this.scheduleReconnect(agencyId, sid, key, statusCode === DisconnectReason.restartRequired ? 1000 : 5000);
+        }
       }).catch(err => console.error('[wa] connection update', err.message));
     });
 
@@ -664,23 +699,8 @@ export class WhatsAppBaileysManager {
       }
     });
 
-    const configuredWait = Number(process.env.WHATSAPP_QR_WAIT_MS || 25000);
-    const qrWaitMs = Number.isFinite(configuredWait)
-      ? Math.max(1000, Math.min(60_000, configuredWait))
-      : 25_000;
-    const session = await new Promise((resolve) => {
-      const timeout = setTimeout(() => {
-        this.qrWaiters.delete(key);
-        resolve(this.getSession(agencyId, sid));
-      }, qrWaitMs);
-
-      this.qrWaiters.set(key, (currentSession) => {
-        clearTimeout(timeout);
-        resolve(currentSession);
-      });
-    });
-
-    return session;
+    // Return once handlers are installed; the dashboard polls for the rotating QR.
+    return this.getSession(agencyId, sid);
   }
 
   async handleMessage(session, message) {
@@ -752,13 +772,11 @@ export class WhatsAppBaileysManager {
     this.intentionalDisconnects.add(key);
     clearTimeout(this.retries.get(key));
     this.retries.delete(key);
-    const waiter = this.qrWaiters.get(key);
-    if (waiter) waiter(null);
-    this.qrWaiters.delete(key);
     await this.starting.get(key)?.catch(() => {});
 
     const instance = this.instances.get(key);
     this.instances.delete(key);
+    await instance?.credentialsWrite?.catch(() => {});
     if (instance?.sock) {
       try {
         await instance.sock.logout();
@@ -769,8 +787,8 @@ export class WhatsAppBaileysManager {
     }
 
     this.instances.delete(key);
-    this.qrWaiters.delete(key);
     this.qrCodes.delete(key);
+    this.retryAttempts.delete(key);
 
     await fs.rm(path.join(this.sessionRoot, safeFolderName(agencyId), safeFolderName(session.id)), { recursive: true, force: true });
     await fs.rm(path.join(this.sessionRoot, safeFolderName(session.id)), { recursive: true, force: true });
@@ -800,16 +818,18 @@ export class WhatsAppBaileysManager {
     clearInterval(this.activityTimer);
     for (const timer of this.retries.values()) clearTimeout(timer);
     this.retries.clear();
-    for (const waiter of this.qrWaiters.values()) waiter(null);
+    this.retryAttempts.clear();
+    const writes = [];
     for (const [key, instance] of this.instances.entries()) {
       this.intentionalDisconnects.add(key);
+      if (instance.credentialsWrite) writes.push(instance.credentialsWrite);
       try {
         instance.sock?.end?.(new Error('TrueLead server shutdown'));
       } catch {}
     }
     this.instances.clear();
-    this.qrWaiters.clear();
     this.qrCodes.clear();
+    await Promise.allSettled([...writes, ...this.starting.values()]);
   }
 }
 

@@ -94,7 +94,8 @@ whatsappRouter.post('/request-qr', async (req, res) => {
       agencyId: req.auth.agencyId,
       sessionId,
       clientId: effectiveClientId,
-      label
+      label,
+      manual: true
     });
 
     res.json({
@@ -124,7 +125,8 @@ whatsappRouter.post('/reconnect', async (req, res) => {
       agencyId: req.auth.agencyId,
       sessionId,
       clientId: existing.clientId,
-      label: existing.label
+      label: existing.label,
+      manual: true
     });
 
     res.json({ session: enrichSession(req, session) });

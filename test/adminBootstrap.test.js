@@ -17,11 +17,15 @@ test('ADMIN_PASSWORD rota la contraseña del administrador existente', async () 
     let admin = db.data.users.find((user) => user.email === process.env.ADMIN_EMAIL);
     assert.equal(await bcrypt.compare('InitialAdminPassword123', admin.passwordHash), true);
 
+    const oldTokenVersion = admin.tokenVersion || 0;
     process.env.ADMIN_PASSWORD = 'RotatedAdminPassword456';
     await db.ensureAdmin();
     admin = db.data.users.find((user) => user.email === process.env.ADMIN_EMAIL);
     assert.equal(await bcrypt.compare('InitialAdminPassword123', admin.passwordHash), false);
     assert.equal(await bcrypt.compare('RotatedAdminPassword456', admin.passwordHash), true);
+    assert.equal(admin.tokenVersion, oldTokenVersion + 1);
+    await db.ensureAdmin();
+    assert.equal(admin.tokenVersion, oldTokenVersion + 1);
   } finally {
     await db.close();
     await fs.rm(tempDir, { recursive: true, force: true });

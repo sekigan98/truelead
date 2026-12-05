@@ -148,6 +148,7 @@ export class TrueLeadDB {
       const configuredPassword = String(process.env.ADMIN_PASSWORD || '');
       if (configuredPassword && !(await bcrypt.compare(configuredPassword, existing.passwordHash))) {
         existing.passwordHash = await bcrypt.hash(configuredPassword, 12);
+        existing.tokenVersion = (existing.tokenVersion || 0) + 1;
         existing.updatedAt = nowIso();
         await this.save();
       }
