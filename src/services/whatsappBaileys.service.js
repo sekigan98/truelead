@@ -5,6 +5,8 @@ import pino from 'pino';
 import { nanoid } from 'nanoid';
 import makeWASocket, {
   DisconnectReason,
+  Browsers,
+  fetchLatestWaWebVersion,
   downloadMediaMessage,
   fetchLatestBaileysVersion,
   useMultiFileAuthState
@@ -532,16 +534,21 @@ export class WhatsAppBaileysManager {
     });
 
     const { state, saveCreds } = await useMultiFileAuthState(sessionDir);
-    const versionInfo = await fetchLatestBaileysVersion().catch(() => null);
+    const live = await fetchLatestWaWebVersion({ timeout: 8000 }).catch(() => null);
+    const versionInfo = live?.isLatest && Array.isArray(live.version) ? live : await fetchLatestBaileysVersion({ timeout: 8000 }).catch(() => null);
+    const override = process.env.WHATSAPP_WEB_VERSION?.trim();
+    if (override && !/^2\.3000\.\d+$/.test(override)) throw new Error('WHATSAPP_WEB_VERSION inválida.');
+    const version = override ? override.split('.').map(Number) : versionInfo?.isLatest && Array.isArray(versionInfo.version) ? versionInfo.version : undefined;
+    console.info('[wa] protocol', sid, version?.join('.') || 'bundled fallback', override ? 'configured' : live?.isLatest ? 'WhatsApp Web' : version ? 'Baileys manifest' : 'fallback');
     if (this.closing || this.intentionalDisconnects.has(key)) throw new Error('Vinculación cancelada.');
 
     const sock = makeWASocket({
-      ...(versionInfo?.version ? { version: versionInfo.version } : {}),
+      ...(version ? { version } : {}),
       connectTimeoutMs: 30000,
       keepAliveIntervalMs: 20000,
       auth: state,
       logger: pino({ level: process.env.WHATSAPP_LOG_LEVEL || 'silent' }),
-      browser: ['TrueLead', 'Chrome', '1.0.0'],
+      browser: Browsers.ubuntu('Chrome'),
       markOnlineOnConnect: false,
       syncFullHistory: false,
       printQRInTerminal: false
@@ -630,14 +637,15 @@ export class WhatsAppBaileysManager {
         const statusCode = lastDisconnect?.error?.output?.statusCode;
 
         const terminal = [DisconnectReason.loggedOut, DisconnectReason.badSession, DisconnectReason.connectionReplaced, DisconnectReason.forbidden, DisconnectReason.multideviceMismatch].filter(v => v != null).includes(statusCode);
-        const shouldReconnect = !terminal && process.env.WHATSAPP_DISABLE_RECONNECT !== 'true';
+        const shouldReconnect = !terminal && Number(statusCode) !== 405 && process.env.WHATSAPP_DISABLE_RECONNECT !== 'true';
+        console.warn('[wa] connection closed', sid, 'code', statusCode ?? 'unknown', 'protocol', version?.join('.') || 'bundled fallback');
         this.instances.delete(key);
         await this.updateSession(agencyId, sid, {
           status: shouldReconnect ? 'reconnecting' : (terminal ? 'logged_out' : 'disconnected'),
           requiresNewCredentials: [DisconnectReason.loggedOut, DisconnectReason.badSession].filter(v => v != null).includes(statusCode),
           qr: null,
           qrDataUrl: null,
-          lastError: cleanString(lastDisconnect?.error?.message || 'Conexión cerrada.', 400)
+          lastError: cleanString(`${statusCode ?? 'Sin código'}: ${lastDisconnect?.error?.message || 'Conexión cerrada.'}${Number(statusCode) === 405 ? ' — WhatsApp rechazó la conexión; revisá la versión del protocolo y volvé a intentar.' : ''}`, 400)
         });
         const waiter = this.qrWaiters.get(key);
         if (waiter) { waiter(this.getSession(agencyId, sid)); this.qrWaiters.delete(key); }
