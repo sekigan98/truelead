@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500;600&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="css/styles.css" />
-  <link rel="stylesheet" href="css/dashboard-v3.css" />
+  <link rel="stylesheet" href="css/dashboard-v3.css?v=wa-alerts-1" />
   <link rel="icon" type="image/png" href="assets/logo.png" />
 </head>
 <body class="dashboard-v3 agency-dashboard-v3">
@@ -66,6 +66,10 @@
       </header>
 
       <div data-message class="notice hidden"></div>
+      <section data-wa-alert-banner class="notice error hidden wa-alert-banner" aria-live="polite" aria-atomic="true">
+        <div><strong>WhatsApp sin conexión</strong><ul data-wa-alert-list></ul></div>
+        <button type="button" class="btn btn-secondary btn-small" data-wa-alert-open>Ver WhatsApps</button>
+      </section>
       <div class="notice subtle" data-phone-policy style="margin-bottom:18px">Cargando permisos del plan...</div>
       <div class="notice hidden" data-upgrade-banner style="margin-bottom:18px"><strong>Activá TrueLead:</strong> la cuenta Free sirve para conocer el panel. Para crear clientes, proyectos, vincular WhatsApp por QR y enviar leads a Meta, activá Starter o superior.</div>
 
@@ -533,6 +537,17 @@
               </form>
             </div>
 
+            <section class="soft wa-alert-settings" aria-label="Alertas de desconexión">
+              <h3>Alertas de desconexión</h3>
+              <p class="muted">Avisos visuales automáticos. Activá el sonido y las notificaciones de Windows en este navegador.</p>
+              <div class="actions">
+                <button type="button" class="btn btn-secondary btn-small" data-wa-alert-sound aria-pressed="false">Activar sonido</button>
+                <button type="button" class="btn btn-secondary btn-small" data-wa-alert-desktop aria-pressed="false">Activar escritorio</button>
+                <button type="button" class="btn btn-secondary btn-small" data-wa-alert-test>Probar alertas</button>
+              </div>
+              <p class="muted" data-wa-alert-settings-status role="status"></p>
+              <small class="muted">Mantené el panel abierto. Windows y el navegador pueden limitar las alertas en segundo plano.</small>
+            </section>
             <div data-whatsapp-sessions-grid class="cards-grid"></div>
           </div>
 
@@ -735,6 +750,7 @@ https://cliente.vercel.app"></textarea>
 
   <script src="js/api.js"></script>
   <script src="js/landing-builder.js"></script>
-  <script src="js/dashboard.js"></script>
+  <script src="js/whatsapp-alerts.js?v=1"></script>
+  <script src="js/dashboard.js?v=wa-alerts-1"></script>
 </body>
 </html>

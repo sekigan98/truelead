@@ -6,6 +6,7 @@ if (user?.role === 'admin') document.querySelector('[data-admin-link]')?.classLi
 
 document.querySelector('[data-user-initials]').textContent = (user?.name || 'TL').split(' ').map(x => x[0]).slice(0,2).join('').toUpperCase();
 document.querySelector('[data-logout]')?.addEventListener('click', async () => {
+  whatsappAlerts?.stop();
   await TrueLeadAPI.logout();
   location.href = '/login';
 });
@@ -504,6 +505,22 @@ let selectedWhatsappId = null;
 let whatsappRequestRunning = false;
 let whatsappRefreshRunning = false;
 let whatsappRefreshGeneration = 0;
+let whatsappSnapshotSequence = 0;
+let whatsappLastAppliedSequence = 0;
+let whatsappLastPollAt = 0;
+let whatsappAlerts = null;
+try {
+  if (user) whatsappAlerts = window.TLWhatsappAlerts?.create({ user, onOpen: () => { setTab('whatsapp'); scrollMainIntoViewOnMobile(); } });
+} catch (err) { console.warn('[wa alerts] initialization', err); }
+function applyWhatsappSnapshot(sessions, sequence) {
+  if (!Array.isArray(sessions) || sequence <= whatsappLastAppliedSequence) return false;
+  whatsappLastAppliedSequence = sequence;
+  state.whatsappSessions = sessions;
+  state.whatsapp = chooseActiveWhatsapp();
+  // A notification failure must never prevent QR/status rendering.
+  try { whatsappAlerts?.update(sessions); } catch (err) { console.warn('[wa alerts]', err); }
+  return true;
+}
 function chooseActiveWhatsapp() {
   return state.whatsappSessions.find(s => s.id === selectedWhatsappId) ||
     state.whatsappSessions.find(s => s.qrDataUrl) ||
@@ -615,6 +632,7 @@ function renderWhatsappSessions() {
 
 async function loadAll() {
   const waGeneration = whatsappRefreshGeneration;
+  const waSequence = ++whatsappSnapshotSequence;
   const query = rangeQuery();
   try {
     const [dashboard, clients, projects, leads, conversionJobs, purchases, whatsapp] = await Promise.all([
@@ -633,8 +651,7 @@ async function loadAll() {
     state.conversionJobs = conversionJobs.jobs || [];
     state.purchases = purchases.purchases || [];
     if (waGeneration === whatsappRefreshGeneration) {
-      state.whatsappSessions = whatsapp.sessions || [];
-      state.whatsapp = chooseActiveWhatsapp();
+      applyWhatsappSnapshot(whatsapp.sessions, waSequence);
     }
     renderMetrics();
     renderBilling();
@@ -929,16 +946,18 @@ document.querySelector('[data-lead-phone-form]')?.addEventListener('submit', asy
   }
 });
 
-async function refreshWhatsapp() {
-  if (whatsappRefreshRunning || whatsappRequestRunning || document.hidden) return;
+async function refreshWhatsapp(force = false) {
+  if (whatsappRefreshRunning || whatsappRequestRunning) return;
+  // Keep monitoring minimized tabs without polling as aggressively as a visible QR.
+  if (!force && document.hidden && Date.now() - whatsappLastPollAt < 12000) return;
+  whatsappLastPollAt = Date.now();
   const generation = whatsappRefreshGeneration;
+  const sequence = ++whatsappSnapshotSequence;
   whatsappRefreshRunning = true;
   try {
     const data = await TrueLeadAPI.get('/api/whatsapp/sessions');
     if (generation !== whatsappRefreshGeneration) return;
-    state.whatsappSessions = data.sessions || [];
-    state.whatsapp = chooseActiveWhatsapp();
-    renderWhatsapp();
+    if (applyWhatsappSnapshot(data.sessions, sequence) && !document.hidden) renderWhatsapp();
   } catch (error) {
     if (String(error.message).includes('Sesión expirada')) location.href = '/login';
   } finally { whatsappRefreshRunning = false; }
@@ -1091,7 +1110,7 @@ loadAll();
 setInterval(refreshLiveData, 10_000);
 setInterval(refreshWhatsapp, 3000);
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) { refreshLiveData(); refreshWhatsapp(); }
+  if (!document.hidden) { renderWhatsapp(); refreshLiveData(); refreshWhatsapp(true); }
 });
 
 

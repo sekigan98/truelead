@@ -1835,3 +1835,10 @@
     animation-iteration-count: 1 !important;
   }
 }
+
+/* Persistent, non-modal connection warnings and per-browser alert settings. */
+.dashboard-v3 .wa-alert-banner { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
+.dashboard-v3 .wa-alert-banner ul { margin: 6px 0 0; padding-left: 20px; overflow-wrap: anywhere; }
+.dashboard-v3 .wa-alert-settings { padding: 16px; margin-bottom: 16px; }
+.dashboard-v3 .wa-alert-settings .actions { flex-wrap: wrap; margin: 10px 0; }
+.dashboard-v3 .wa-alert-settings p { margin: 6px 0; }
